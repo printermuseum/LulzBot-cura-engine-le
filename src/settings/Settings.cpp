@@ -1,4 +1,4 @@
-//Copyright (c) 2018 Ultimaker B.V.
+//Copyright (c) 2021 Ultimaker B.V.
 //CuraEngine is released under the terms of the AGPLv3 or higher.
 
 #include <cctype>
@@ -8,16 +8,21 @@
 #include <regex> // regex parsing for temp flow graph
 #include <string> //Parsing strings (stod, stoul).
 
+#include "EnumSettings.h"
+#include "FlowTempGraph.h"
 #include "Settings.h"
-#include "types/AngleDegrees.h" //For angle settings.
-#include "types/AngleRadians.h" //For angle settings.
+#include "types/Angle.h"
 #include "types/Duration.h" //For duration and time settings.
 #include "types/LayerIndex.h" //For layer index settings.
 #include "types/Ratio.h" //For ratio settings and percentages.
 #include "types/Temperature.h" //For temperature settings.
 #include "types/Velocity.h" //For velocity settings.
 #include "../Application.h" //To get the extruders.
+#include "../ExtruderTrain.h"
+#include "../Slice.h"
+#include "../utils/FMatrix4x3.h"
 #include "../utils/logoutput.h"
+#include "../utils/string.h" //For Escaped.
 
 namespace cura
 {
@@ -70,6 +75,11 @@ template<> double Settings::get<double>(const std::string& key) const
 template<> size_t Settings::get<size_t>(const std::string& key) const
 {
     return std::stoul(get<std::string>(key).c_str());
+}
+
+template<> int Settings::get<int>(const std::string& key) const
+{
+    return atoi(get<std::string>(key).c_str());
 }
 
 template<> bool Settings::get<bool>(const std::string& key) const
@@ -193,11 +203,11 @@ template<> FlowTempGraph Settings::get<FlowTempGraph>(const std::string& key) co
     return result;
 }
 
-template<> FMatrix3x3 Settings::get<FMatrix3x3>(const std::string& key) const
+template<> FMatrix4x3 Settings::get<FMatrix4x3>(const std::string& key) const
 {
     const std::string value_string = get<std::string>(key);
 
-    FMatrix3x3 result;
+    FMatrix4x3 result;
     if (value_string.empty())
     {
         return result; //Standard matrix ([[1,0,0], [0,1,0], [0,0,1]]).
@@ -252,7 +262,7 @@ template<> EGCodeFlavor Settings::get<EGCodeFlavor>(const std::string& key) cons
     {
         return EGCodeFlavor::BFB;
     }
-    else if (value == "Mach3")
+    else if (value == "MACH3")
     {
         return EGCodeFlavor::MACH3;
     }
@@ -327,6 +337,10 @@ template<> EFillMethod Settings::get<EFillMethod>(const std::string& key) const
     {
         return EFillMethod::GYROID;
     }
+    else if (value == "lightning")
+    {
+        return EFillMethod::LIGHTNING;
+    }
     else //Default.
     {
         return EFillMethod::NONE;
@@ -371,6 +385,24 @@ template<> ESupportType Settings::get<ESupportType>(const std::string& key) cons
     }
 }
 
+template<> ESupportStructure Settings::get<ESupportStructure>(const std::string& key) const
+{
+    const std::string& value = get<std::string>(key);
+    if (value == "normal")
+    {
+        return ESupportStructure::NORMAL;
+    }
+    else if (value == "tree")
+    {
+        return ESupportStructure::TREE;
+    }
+    else //Default.
+    {
+        return ESupportStructure::NORMAL;
+    }
+}
+
+
 template<> EZSeamType Settings::get<EZSeamType>(const std::string& key) const
 {
     const std::string& value = get<std::string>(key);
@@ -406,6 +438,10 @@ template<> EZSeamCornerPrefType Settings::get<EZSeamCornerPrefType>(const std::s
     else if (value == "z_seam_corner_any")
     {
         return EZSeamCornerPrefType::Z_SEAM_CORNER_PREF_ANY;
+    }
+    else if (value == "z_seam_corner_weighted")
+    {
+        return EZSeamCornerPrefType::Z_SEAM_CORNER_PREF_WEIGHTED;
     }
     else //Default.
     {
@@ -464,6 +500,10 @@ template<> CombingMode Settings::get<CombingMode>(const std::string& key) const
     else if (value == "noskin")
     {
         return CombingMode::NO_SKIN;
+    }
+    else if (value == "no_outer_surfaces")
+    {
+        return CombingMode::NO_OUTER_SURFACES;
     }
     else if (value == "infill")
     {

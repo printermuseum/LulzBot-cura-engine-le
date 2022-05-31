@@ -4,8 +4,6 @@
 #ifndef SETTINGSBASEVIRTUAL_H
 #define SETTINGSBASEVIRTUAL_H
 
-#include "../utils/floatpoint.h" //For FMatrix3x3.
-
 namespace cura
 {
 
@@ -29,8 +27,13 @@ enum class EFillMethod
     CROSS,
     CROSS_3D,
     GYROID,
+<<<<<<< HEAD
     TRUNCATED_OCTAHEDRON,
     NONE
+=======
+    LIGHTNING,
+    NONE  // NOTE: Should remain last! (May be used in testing to enumarate the enum.)
+>>>>>>> usce/4.13
 };
 
 /*!
@@ -54,6 +57,15 @@ enum class ESupportType
     EVERYWHERE
 };
 
+/*!
+ * Structure of the support, such as Tree Support
+ */
+enum class ESupportStructure
+{
+    NORMAL,
+    TREE
+};
+
 enum class EZSeamType
 {
     RANDOM,
@@ -67,7 +79,8 @@ enum class EZSeamCornerPrefType
     Z_SEAM_CORNER_PREF_NONE,
     Z_SEAM_CORNER_PREF_INNER,
     Z_SEAM_CORNER_PREF_OUTER,
-    Z_SEAM_CORNER_PREF_ANY
+    Z_SEAM_CORNER_PREF_ANY,
+    Z_SEAM_CORNER_PREF_WEIGHTED
 };
 
 enum class ESurfaceMode
@@ -94,6 +107,7 @@ enum class CombingMode
     OFF,
     ALL,
     NO_SKIN,
+    NO_OUTER_SURFACES,
     INFILL
 };
 

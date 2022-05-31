@@ -66,6 +66,40 @@ public:
                 
     }
 
+    static bool lineLineIntersection(const Point& a, const Point& b, const Point& c, const Point& d, Point& output)
+    {
+        // Line AB represented as a1x + b1y = c1
+        const double a1 = b.Y - a.Y;
+        const double b1 = a.X - b.X;
+
+        // Line CD represented as a2x + b2y = c2
+        const double a2 = d.Y - c.Y;
+        const double b2 = c.X - d.X;
+
+        const double determinant = a1 * b2 - a2 * b1;
+
+        if (determinant == 0)
+        {
+            // The lines are parallel
+            return false;
+        }
+
+        const double c1 = a1 * (a.X) + b1 * (a.Y);
+        const double c2 = a2 * (c.X) + b2 * (c.Y);
+
+        const Point result((b2 * c1 - b1 * c2) / determinant,
+                     (a1 * c1 - a2 * c1) / determinant);
+        if(std::abs(result.X) > std::numeric_limits<int32_t>::max() || std::abs(result.Y) > std::numeric_limits<int32_t>::max())
+        {
+            //Intersection is so far away that it could lead to integer overflows.
+            //Even though the lines aren't 100% parallel, it's better to pretend they are. They are practically parallel.
+            return false;
+        }
+
+        output = result;
+        return true;
+    }
+
     /*!
      * Find whether a point projected on a line segment would be projected to
      * - properly on the line : zero returned
@@ -107,20 +141,25 @@ public:
 
         if (x_p1 == 0)
         {
+            //Line segment has length 0.
             return p0;
         }
         if (projected_x <= x_p0)
         {
+            //Projection is beyond p0.
             return p0;
         }
         if (projected_x >= x_p1)
         {
+            //Projection is beyond p1.
             return p1;
         }
         else
         {
-            Point ret = p0 + projected_x / vSize(direction) * direction  / vSize(direction);
-            return ret;
+            //Projection is between p0 and p1.
+            //Return direction-normalised projection (projected_x / vSize(direction)) on direction vector.
+            //vSize(direction) * vSize(direction) == vSize2(direction) == x_p1.
+            return p0 + projected_x * direction / x_p1;
         }
     }
 
@@ -147,7 +186,7 @@ public:
     * \param c the second point on the line segment
     * \param b_is_beyond_ac optional output parameter: whether \p b is closest to the line segment (0), to \p a (-1) or \p b (1)
     */
-    static coord_t getDist2FromLineSegment(const Point& a, const Point& b, const Point& c, char* b_is_beyond_ac = nullptr)
+    static coord_t getDist2FromLineSegment(const Point& a, const Point& b, const Point& c, int16_t* b_is_beyond_ac = nullptr)
     {
     /* 
     *     a,
@@ -171,7 +210,7 @@ public:
         if (ac_size == 0) 
         {
             const coord_t ab_dist2 = vSize2(ab); 
-            if (ab_dist2 == 0)
+            if (ab_dist2 == 0 && b_is_beyond_ac)
             {
                 *b_is_beyond_ac = 0; // a is on b is on c
             }
@@ -320,6 +359,19 @@ public:
      * \return The distance between the point and the line, squared.
      */
     static coord_t getDist2FromLine(const Point& p, const Point& a, const Point& b);
+
+    /*!
+     * Get the distance from a point \p p to the line on which \p a and \p b lie.
+     * It calculates that distance via the area of the triangle (pab): dist=2*Area(pab)/size(ab).
+     * This approach is less overflow-prone but more computationally-expensive compared to
+     * calculating the distance via the dot product.
+     *
+     * \param p The point to measure the distance from.
+     * \param a One of the points through which the line goes.
+     * \param b One of the points through which the line goes.
+     * \return The distance between the point and the line.
+     */
+    static coord_t getDistFromLine(const Point& p, const Point& a, const Point& b);
 
     /*!
      * Check whether a corner is acute or obtuse.

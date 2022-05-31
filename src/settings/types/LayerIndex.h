@@ -1,8 +1,10 @@
-//Copyright (c) 2018 Ultimaker B.V.
+//Copyright (c) 2019 Ultimaker B.V.
 //CuraEngine is released under the terms of the AGPLv3 or higher.
 
 #ifndef LAYERINDEX_H
 #define LAYERINDEX_H
+
+#include <functional>
 
 namespace cura
 {
@@ -18,17 +20,17 @@ struct LayerIndex
     /*
      * \brief Default constructor setting the layer index to 0.
      */
-    LayerIndex() : value(0) {};
+    constexpr LayerIndex() : value(0) {};
 
     /*
      * \brief Casts an integer to a LayerIndex instance.
      */
-    LayerIndex(int value) : value(value) {};
+    constexpr LayerIndex(int value) : value(value) {};
 
     /*
      * \brief Casts the LayerIndex instance to an integer.
      */
-    operator int() const
+    constexpr operator int() const
     {
         return value;
     }
@@ -87,7 +89,7 @@ struct LayerIndex
         operator++(); //Increment myself.
         return original_value;
     }
-    LayerIndex operator --()
+    LayerIndex& operator --()
     {
         value--;
         return *this;
@@ -107,6 +109,18 @@ struct LayerIndex
     int value = 0;
 };
 
+}
+
+namespace std
+{
+    template<>
+    struct hash<cura::LayerIndex>
+    {
+        size_t operator()(const cura::LayerIndex& layer_index) const
+        {
+            return hash<int>()(layer_index.value);
+        }
+    };
 }
 
 #endif //LAYERINDEX_H

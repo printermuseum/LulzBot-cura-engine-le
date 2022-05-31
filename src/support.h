@@ -4,13 +4,17 @@
 #ifndef SUPPORT_H
 #define SUPPORT_H
 
-#include "sliceDataStorage.h"
-#include "MeshGroup.h"
-#include "slicer.h"
+namespace cura
+{
 
-namespace cura {
+struct LayerIndex;
+class Settings;
+class SliceDataStorage;
+class SliceMeshStorage;
+class Slicer;
 
-class AreaSupport {
+class AreaSupport
+{
 public:
     /*!
      * \brief Move support mesh outlines from slicer data into the support
@@ -64,8 +68,10 @@ public:
      * \param outline The given support infill outline.
      * \param inset_count The number of perimeters to surround the support infill outline.
      * \param wall_line_width_x The wall line width in microns on the X axis.
+     * \param max_resolution the intended minimum segment length
+     * \param max_deviation the max deviation between the output poly and the input when trying to enforce the \p max_resolution
      */
-    static void generateOutlineInsets(std::vector<Polygons>& insets, Polygons& outline, const unsigned int inset_count, const coord_t wall_line_width_x);
+    static void generateOutlineInsets(std::vector<Polygons>& insets, Polygons& outline, const unsigned int inset_count, const coord_t wall_line_width_x, const coord_t max_resolution, const coord_t max_deviation);
 
 private:
     /*!
@@ -200,9 +206,11 @@ private:
      * going to be filled with the interface.
      * \param safety_offset An offset applied to the result to make sure
      * everything can be printed.
+     * \param outline_offset An offset applied to the result outlines.
+     * \param minimum_interface_area Minimum area size for resulting interface polygons.
      * \param[out] interface_polygons The resulting interface layer. Do not use `interface` in windows!
      */
-    static void generateSupportInterfaceLayer(Polygons& support_areas, const Polygons mesh_outlines, const coord_t safety_offset, Polygons& interface_polygons);
+    static void generateSupportInterfaceLayer(Polygons& support_areas, const Polygons mesh_outlines, const coord_t safety_offset, const coord_t outline_offset, const double minimum_interface_area, Polygons& interface_polygons);
 
     /*!
      * \brief Join current support layer with the support of the layer above,
@@ -232,7 +240,7 @@ private:
      * \param bottom_stair_step_layer_count The max height (in nr of layers) of the support bottom stairs
      * \param support_bottom_stair_step_width The max width of the support bottom stairs
      */
-    static void moveUpFromModel(const SliceDataStorage& storage, Polygons& stair_removal, Polygons& support_areas, const int layer_idx, const int bottom_empty_layer_count, const unsigned int bottom_stair_step_layer_count, const coord_t support_bottom_stair_step_width);
+    static void moveUpFromModel(const SliceDataStorage& storage, Polygons& stair_removal, Polygons& sloped_areas, Polygons& support_areas, const size_t layer_idx, const size_t bottom_empty_layer_count, const size_t bottom_stair_step_layer_count, const coord_t support_bottom_stair_step_width);
 
     /*!
      * Joins the layer part outlines of all meshes and collects the overhang

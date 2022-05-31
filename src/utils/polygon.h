@@ -1,4 +1,4 @@
-//Copyright (c) 2018 Ultimaker B.V.
+//Copyright (c) 2022 Ultimaker B.V.
 //CuraEngine is released under the terms of the AGPLv3 or higher.
 
 #ifndef UTILS_POLYGON_H
@@ -7,7 +7,7 @@
 #include <vector>
 #include <assert.h>
 #include <float.h>
-#include <clipper.hpp>
+#include "clipper.hpp"
 
 #include <algorithm>    // std::reverse, fill_n array
 #include <cmath> // fabs
@@ -17,7 +17,7 @@
 #include <initializer_list>
 
 #include "IntPoint.h"
-#include "../settings/types/AngleDegrees.h" //For angles between vertices.
+#include "../settings/types/Angle.h" //For angles between vertices.
 
 #define CHECK_POLY_ACCESS
 #ifdef CHECK_POLY_ACCESS
@@ -140,7 +140,7 @@ public:
         return length;
     }
 
-    bool shorterThan(int64_t check_length) const;
+    bool shorterThan(const coord_t check_length) const;
 
     Point min() const
     {
@@ -381,6 +381,11 @@ public:
         return (*path)[index];
     }
 
+    const Point& operator[] (const unsigned int& index) const
+    {
+        return path->at(index);
+    }
+
     ClipperLib::Path::iterator begin()
     {
         return path->begin();
@@ -419,7 +424,7 @@ public:
 
     void remove(unsigned int index)
     {
-        POLY_ASSERT(index < size() && index <= std::numeric_limits<int>::max());
+        POLY_ASSERT(index < size() && index <= static_cast<unsigned int>(std::numeric_limits<int>::max()));
         path->erase(path->begin() + index);
     }
 
@@ -449,13 +454,24 @@ public:
     /*! 
      * Removes consecutive line segments with same orientation and changes this polygon.
      * 
-     * Removes verts which are connected to line segments which are both too small.
-     * Removes verts which detour from a direct line from the previous and next vert by a too small amount.
+     * 1. Removes verts which are connected to line segments which are too small.
+     * 2. Removes verts which detour from a direct line from the previous and next vert by a too small amount.
+     * 3. Moves a vert when a small line segment is connected to a much longer one. in order to maintain the outline of the object.
+     * 4. Don't remove a vert when the impact on the outline of the object is too great.
+     *
+     * Note that the simplify is a best effort algorithm. It does not guarantee that no lines below the provided smallest_line_segment_squared are left.
+     *
+     * The following example (Two very long line segments (" & , respectively) that are connected by a very small line segment (i) is unsimplifable by this
+     * function, even though the actual area change of removing line segment i is very small. The reason for this is that in the case of long lines, even a small
+     * deviation from it's original direction is very noticeable in the final result, especially if the polygons above make a slightly different choice.
+     *
+     * """"""""""""""""""""""""""""""""i,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+
      * 
      * \param smallest_line_segment_squared maximal squared length of removed line segments
      * \param allowed_error_distance_squared The square of the distance of the middle point to the line segment of the consecutive and previous point for which the middle point is removed
      */
-    void simplify(int smallest_line_segment_squared = 100, int allowed_error_distance_squared = 25);
+    void simplify(const coord_t smallest_line_segment_squared = MM2INT(0.01) * MM2INT(0.01), const coord_t allowed_error_distance_squared = 25);
 
     void pop_back()
     { 
@@ -610,12 +626,12 @@ public:
 
     PolygonRef operator[] (unsigned int index)
     {
-        POLY_ASSERT(index < size() && index <= std::numeric_limits<int>::max());
+        POLY_ASSERT(index < size() && index <= static_cast<unsigned int>(std::numeric_limits<int>::max()));
         return paths[index];
     }
     ConstPolygonRef operator[] (unsigned int index) const
     {
-        POLY_ASSERT(index < size() && index <= std::numeric_limits<int>::max());
+        POLY_ASSERT(index < size() && index <= static_cast<unsigned int>(std::numeric_limits<int>::max()));
         return paths[index];
     }
     ClipperLib::Paths::iterator begin()
@@ -641,13 +657,19 @@ public:
      */
     void remove(unsigned int index)
     {
-        POLY_ASSERT(index < size() && index <= std::numeric_limits<int>::max());
+        POLY_ASSERT(index < size() && index <= static_cast<unsigned int>(std::numeric_limits<int>::max()));
         if (index < paths.size() - 1)
         {
             paths[index] = std::move(paths.back());
         }
         paths.resize(paths.size() - 1);
     }
+
+    void pop_back()
+    {
+        paths.pop_back();
+    }
+
     /*!
      * Remove a range of polygons
      */
@@ -680,7 +702,7 @@ public:
      */
     void addLine(const Point from, const Point to)
     {
-        paths.emplace_back((std::initializer_list<Point>){from, to});
+        paths.emplace_back(ClipperLib::Path{from, to});
     }
 
     template<typename... Args>
@@ -706,7 +728,9 @@ public:
     Polygons() {}
 
     Polygons(const Polygons& other) { paths = other.paths; }
+    Polygons(Polygons&& other) { paths = std::move(other.paths); }
     Polygons& operator=(const Polygons& other) { paths = other.paths; return *this; }
+    Polygons& operator=(Polygons&& other) { paths = std::move(other.paths); return *this; }
 
     bool operator==(const Polygons& other) const =delete;
 
@@ -725,13 +749,13 @@ public:
         clipper.Execute(ClipperLib::ctDifference, ret.paths);
         return ret;
     }
-    Polygons unionPolygons(const Polygons& other) const
+    Polygons unionPolygons(const Polygons& other, ClipperLib::PolyFillType fill_type = ClipperLib::pftNonZero) const
     {
         Polygons ret;
         ClipperLib::Clipper clipper(clipper_init);
         clipper.AddPaths(paths, ClipperLib::ptSubject, true);
         clipper.AddPaths(other.paths, ClipperLib::ptSubject, true);
-        clipper.Execute(ClipperLib::ctUnion, ret.paths, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+        clipper.Execute(ClipperLib::ctUnion, ret.paths, fill_type, fill_type);
         return ret;
     }
     /*!
@@ -759,17 +783,22 @@ public:
     /*!
      * Clips input line segments by this Polygons.
      * \param other Input line segments to be cropped
-     * \return the resulting interior line segments
+     * \param segment_tree the resulting interior line segments
      */
-    ClipperLib::PolyTree lineSegmentIntersection(const Polygons& other) const
+    void lineSegmentIntersection(const Polygons& other, ClipperLib::PolyTree& segment_tree) const
     {
-        ClipperLib::PolyTree ret;
         ClipperLib::Clipper clipper(clipper_init);
         clipper.AddPaths(paths, ClipperLib::ptClip, true);
         clipper.AddPaths(other.paths, ClipperLib::ptSubject, false);
-        clipper.Execute(ClipperLib::ctIntersection, ret);
-        return ret;
+        clipper.Execute(ClipperLib::ctIntersection, segment_tree);
     }
+
+    /*!
+     * Cut this polygon using an other polygon as a tool
+     * \param tool a closed polygon serving as boundary
+     */
+    Polygons& cut(const Polygons& tool);
+
     Polygons xorPolygons(const Polygons& other) const
     {
         Polygons ret;
@@ -786,8 +815,9 @@ public:
     {
         Polygons ret;
         double miterLimit = 1.2;
+        ClipperLib::EndType end_type = (joinType == ClipperLib::jtMiter)? ClipperLib::etOpenSquare : ClipperLib::etOpenRound;
         ClipperLib::ClipperOffset clipper(miterLimit, 10.0);
-        clipper.AddPaths(paths, joinType, ClipperLib::etOpenSquare);
+        clipper.AddPaths(paths, joinType, end_type);
         clipper.MiterLimit = miterLimit;
         clipper.Execute(ret.paths, distance);
         return ret;
@@ -882,17 +912,40 @@ public:
     Polygons smooth2(int remove_length, int min_area) const; //!< removes points connected to small lines
     
     /*!
-     * removes points connected to similarly oriented lines
+     * Removes vertices of the polygons to make sure that they are not too high
+     * resolution.
+     *
+     * This removes points which are connected to line segments that are shorter
+     * than the `smallest_line_segment`, unless that would introduce a deviation
+     * in the contour of more than `allowed_error_distance`.
+     *
+     * Criteria:
+     * 1. Never remove a vertex if either of the connceted segments is larger than \p smallest_line_segment
+     * 2. Never remove a vertex if the distance between that vertex and the final resulting polygon would be higher than \p allowed_error_distance
+     * 3. The direction of segments longer than \p smallest_line_segment always
+     * remains unaltered (but their end points may change if it is connected to
+     * a small segment)
+     *
+     * Simplify uses a heuristic and doesn't neccesarily remove all removable
+     * vertices under the above criteria, but simplify may never violate these
+     * criteria. Unless the segments or the distance is smaller than the
+     * rounding error of 5 micron.
      * 
-     * \param smallest_line_segment maximal length of removed line segments
-     * \param allowed_error_distance The distance of the middle point to the line segment of the consecutive and previous point for which the middle point is removed
+     * Vertices which introduce an error of less than 5 microns are removed
+     * anyway, even if the segments are longer than the smallest line segment.
+     * This makes sure that (practically) colinear line segments are joined into
+     * a single line segment.
+     * \param smallest_line_segment Maximal length of removed line segments.
+     * \param allowed_error_distance If removing a vertex introduces a deviation
+     * from the original path that is more than this distance, the vertex may
+     * not be removed.
      */
-    void simplify(int smallest_line_segment = 10, int allowed_error_distance = 5) 
+    void simplify(const coord_t smallest_line_segment = 10, const coord_t allowed_error_distance = 5) 
     {
-        int allowed_error_distance_squared = allowed_error_distance * allowed_error_distance;
-        int smallest_line_segment_squared = smallest_line_segment * smallest_line_segment;
+        const coord_t allowed_error_distance_squared = allowed_error_distance * allowed_error_distance;
+        const coord_t smallest_line_segment_squared = smallest_line_segment * smallest_line_segment;
         Polygons& thiss = *this;
-        for (unsigned int p = 0; p < size(); p++)
+        for (size_t p = 0; p < size(); p++)
         {
             thiss[p].simplify(smallest_line_segment_squared, allowed_error_distance_squared);
             if (thiss[p].size() < 3)
@@ -927,6 +980,15 @@ public:
      * Each PolygonsPart in the result has an outline as first polygon, whereas the rest are holes.
      */
     std::vector<PolygonsPart> splitIntoParts(bool unionAll = false) const;
+
+    /*!
+     * Utility method for creating the tube (or 'donut') of a shape.
+     * \param inner_offset Offset relative to the original shape-outline towards the inside of the shape. Sort-of like a negative normal offset, except it's the offset part that's kept, not the shape.
+     * \param outer_offset Offset relative to the original shape-outline towards the outside of the shape. Comparable to normal offset.
+     * \return The resulting polygons.
+     */
+    Polygons tubeShape(const coord_t inner_offset, const coord_t outer_offset) const;
+
 private:
     /*!
      * recursive part of \ref Polygons::removeEmptyHoles and \ref Polygons::getEmptyHoles
@@ -954,73 +1016,45 @@ private:
     void splitIntoPartsView_processPolyTreeNode(PartsView& partsView, Polygons& reordered, ClipperLib::PolyNode* node) const;
 public:
     /*!
-     * Removes polygons with area smaller than \p minAreaSize (note that minAreaSize is in mm^2, not in micron^2).
+     * Removes polygons with area smaller than \p min_area_size (note that min_area_size is in mm^2, not in micron^2).
+     * Unless \p remove_holes is true, holes are not removed even if their area is below \p min_area_size.
+     * However, holes that are contained within outlines whose area is below the threshold are removed though.
      */
-    void removeSmallAreas(double minAreaSize)
-    {
-        Polygons& thiss = *this;
-        for(unsigned int i=0; i<size(); i++)
-        {
-            double area = INT2MM(INT2MM(fabs(thiss[i].area())));
-            if (area < minAreaSize) // Only create an up/down skin if the area is large enough. So you do not create tiny blobs of "trying to fill"
-            {
-                remove(i);
-                i -= 1;
-            }
-        }
-    }
+    void removeSmallAreas(const double min_area_size, const bool remove_holes = false);
+
     /*!
-     * Removes overlapping consecutive line segments which don't delimit a positive area.
+     * Removes overlapping consecutive line segments which don't delimit a
+     * positive area.
+     *
+     * This function is meant to work on polygons, not polylines. When misused
+     * on polylines, it may cause too many vertices to be removed.
+     * See \ref removeDegenerateVertsPolyline for a version that works on
+     * polylines.
      */
-    void removeDegenerateVerts()
-    {
-        Polygons& thiss = *this;
-        for (unsigned int poly_idx = 0; poly_idx < size(); poly_idx++)
-        {
-            PolygonRef poly = thiss[poly_idx];
-            Polygon result;
-            
-            auto isDegenerate = [](Point& last, Point& now, Point& next)
-            {
-                Point last_line = now - last;
-                Point next_line = next - now;
-                return dot(last_line, next_line) == -1 * vSize(last_line) * vSize(next_line);
-            };
-            bool isChanged = false;
-            for (unsigned int idx = 0; idx < poly.size(); idx++)
-            {
-                Point& last = (result.size() == 0) ? poly.back() : result.back();
-                if (idx+1 == poly.size() && result.size() == 0) { break; }
-                Point& next = (idx+1 == poly.size())? result[0] : poly[idx+1];
-                if ( isDegenerate(last, poly[idx], next) )
-                { // lines are in the opposite direction
-                    // don't add vert to the result
-                    isChanged = true;
-                    while (result.size() > 1 && isDegenerate(result[result.size()-2], result.back(), next) )
-                    {
-                        result.pop_back();
-                    }
-                }
-                else 
-                {
-                    result.add(poly[idx]);
-                }
-            }
-            
-            if (isChanged)
-            {
-                if (result.size() > 2) 
-                {   
-                    *poly = *result;
-                }
-                else 
-                {
-                    thiss.remove(poly_idx);
-                    poly_idx--; // effectively the next iteration has the same poly_idx (referring to a new poly which is not yet processed)
-                }
-            }
-        }
-    }
+    void removeDegenerateVerts();
+
+    /*!
+     * Removes overlapping consecutive line segments which don't delimit a
+     * positive area.
+     *
+     * This version is meant to work on polylines, not polygons. It leaves the
+     * endpoints of the polyline untouched. When misused on polygons, it may
+     * leave some degenerate vertices in.
+     * See \ref removeDegenerateVerts for a version that works on polygons.
+     */
+    void removeDegenerateVertsPolyline();
+
+    /*!
+     * Removes overlapping consecutive line segments which don't delimit a
+     * positive area.
+     * \param for_polyline Indicate that we're removing degenerate vertices from
+     * a polyline, causing the endpoints of the polyline to be left untouched.
+     * When removing vertices from a polygon, the start and end can be
+     * considered for removal too, but when processing a polyline, removing
+     * those would cause the polyline to become shorter.
+     */
+    void _removeDegenerateVerts(const bool for_polyline = false);
+
     /*!
      * Removes the same polygons from this set (and also empty polygons).
      * Polygons are considered the same if all points lie within [same_distance] of their counterparts.
@@ -1150,7 +1184,7 @@ public:
  * This class has little more functionality than Polygons, but serves to show that a specific instance is ordered such that the first Polygon is the outline and the rest are holes.
  */
 class PolygonsPart : public Polygons
-{   
+{
 public:
     PolygonRef outerPolygon()
     {

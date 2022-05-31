@@ -1,13 +1,16 @@
-//Copyright (c) 2018 Ultimaker B.V.
+//Copyright (c) 2020 Ultimaker B.V.
 //CuraEngine is released under the terms of the AGPLv3 or higher.
 
 #include <cmath> // sqrt
 #include <fstream> // debug IO
 
 #include "Application.h" //To get the communication channel.
+#include "ExtruderTrain.h"
 #include "pathOrderOptimizer.h" //For skirt/brim.
 #include "PrintFeature.h"
+#include "Slice.h"
 #include "weaveDataStorage.h"
+#include "Weaver.h"
 #include "Wireframe2gcode.h"
 #include "communication/Communication.h" //To write g-code output.
 #include "progress/Progress.h"
@@ -20,11 +23,10 @@ namespace cura
 
 void Wireframe2gcode::writeGCode()
 {
-    gcode.preSetup();
-
     Settings& scene_settings = Application::getInstance().current_slice->scene.settings;
     const size_t start_extruder_nr = scene_settings.get<ExtruderTrain&>("adhesion_extruder_nr").extruder_nr; // TODO: figure out how Wireframe works with dual extrusion
-    gcode.setInitialTemps(start_extruder_nr);
+    gcode.preSetup(start_extruder_nr);
+    gcode.setInitialAndBuildVolumeTemps(start_extruder_nr);
 
     Application::getInstance().communication->beginGCode();
 
@@ -109,7 +111,7 @@ void Wireframe2gcode::writeGCode()
             {
                 if (vSize2(gcode.getPositionXY() - part.connection.from) > connectionHeight)
                 {
-                    Point3 point_same_height(part.connection.from.x, part.connection.from.y, layer.z1+100);
+                    Point3 point_same_height(part.connection.from.x, part.connection.from.y, layer.z1 + MM2INT(0.1));
                     writeMoveWithRetract(point_same_height);
                 }
                 writeMoveWithRetract(part.connection.from);
@@ -246,7 +248,7 @@ void Wireframe2gcode::strategy_retract(WeaveConnectionPart& part, unsigned int s
     Settings& scene_settings = Application::getInstance().current_slice->scene.settings;
     RetractionConfig retraction_config;
     // TODO: get these from the settings!
-    retraction_config.distance = 500; //INT2MM(getSettingInt("retraction_amount"))
+    retraction_config.distance = MM2INT(0.5); //INT2MM(getSettingInt("retraction_amount"))
     retraction_config.prime_volume = 0;//INT2MM(getSettingInt("retractionPrime
     retraction_config.speed = 20; // 40;
     retraction_config.primeSpeed = 15; // 30;
@@ -256,7 +258,7 @@ void Wireframe2gcode::strategy_retract(WeaveConnectionPart& part, unsigned int s
     retraction_config.retraction_min_travel_distance = scene_settings.get<coord_t>("retraction_min_travel");
 
     double top_retract_pause = 2.0;
-    int retract_hop_dist = 1000;
+    const coord_t retract_hop_dist = MM2INT(1);
     bool after_retract_hop = false;
     //bool go_horizontal_first = true;
     bool lower_retract_start = true;
@@ -513,7 +515,7 @@ Wireframe2gcode::Wireframe2gcode(Weaver& weaver, GCodeExport& gcode)
     update_extrusion_offset = false;
 
     nozzle_outer_diameter = scene_settings.get<coord_t>("machine_nozzle_tip_outer_diameter");    // ___       ___   .
-    nozzle_head_distance = scene_settings.get<coord_t>("machine_nozzle_head_distance");          //    |     |      .
+                                                                                                 //    \     /      .
     nozzle_expansion_angle = scene_settings.get<AngleRadians>("machine_nozzle_expansion_angle"); //     \_U_/       .
     nozzle_clearance = scene_settings.get<coord_t>("wireframe_nozzle_clearance");    // at least line width
     nozzle_top_diameter = tan(nozzle_expansion_angle) * connectionHeight + nozzle_outer_diameter + nozzle_clearance;
@@ -536,11 +538,11 @@ Wireframe2gcode::Wireframe2gcode(Weaver& weaver, GCodeExport& gcode)
     drag_along = scene_settings.get<coord_t>("wireframe_drag_along");
     
     strategy = STRATEGY_COMPENSATE;
-    if (scene_settings.get<std::string>("wireframe_strategy") == "Compensate")
+    if (scene_settings.get<std::string>("wireframe_strategy") == "compensate")
         strategy = STRATEGY_COMPENSATE;
-    if (scene_settings.get<std::string>("wireframe_strategy") == "Knot")
+    if (scene_settings.get<std::string>("wireframe_strategy") == "knot")
         strategy = STRATEGY_KNOT;
-    if (scene_settings.get<std::string>("wireframe_strategy") == "Retract")
+    if (scene_settings.get<std::string>("wireframe_strategy") == "retract")
         strategy = STRATEGY_RETRACT;
     
     go_back_to_last_top = false;
@@ -634,7 +636,7 @@ void Wireframe2gcode::processSkirt()
     {
         return;
     }
-    Polygons skirt = wireFrame.bottom_outline.offset(100000+5000).offset(-100000);
+    Polygons skirt = wireFrame.bottom_outline.offset(MM2INT(100 + 5), ClipperLib::jtRound).offset(MM2INT(-100), ClipperLib::jtRound);
     PathOrderOptimizer order(Point(INT32_MIN, INT32_MIN));
     order.addPolygons(skirt);
     order.optimize();

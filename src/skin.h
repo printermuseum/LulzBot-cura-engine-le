@@ -4,10 +4,16 @@
 #ifndef SKIN_H
 #define SKIN_H
 
-#include "sliceDataStorage.h"
+#include "settings/types/LayerIndex.h"
+#include "utils/Coord_t.h"
 
 namespace cura 
 {
+
+class Polygons;
+class SkinPart;
+class SliceLayerPart;
+class SliceMeshStorage;
 
 /*!
  * Class containing all skin and infill area computation functions
@@ -121,12 +127,48 @@ protected:
     void generateInfill(SliceLayerPart& part, const Polygons& skin);
 
     /*!
-     * Calculate the areas which are 'directly' under air,
-     * remove them from the \ref SkinPart::inner_infill and save them in the \ref SkinPart::roofing_fill of the \p part
+     * Remove the areas which are 'directly' under air from the \ref SkinPart::inner_infill and 
+     * save them in the \ref SkinPart::roofing_fill of the \p part.
      * 
-     * \param[in,out] part Where to get the sSkinParts to get the outline info from and to store the roofing areas
+     * \param[in,out] part Where to get the SkinParts to get the outline info from and to store the roofing areas
      */
     void generateRoofing(SliceLayerPart& part);
+
+    /*!
+     * Remove the areas which are directly under air in the top-most surface and directly above air in bottom-most
+     * surfaces from the \ref SkinPart::inner_infill and save them in the \ref SkinPart::bottom_most_surface_fill and
+     * \ref SkinPart::top_most_surface_fill (respectively) of the \p part.
+     *
+     * \param[in,out] part Where to get the SkinParts to get the outline info from and to store the top and bottom-most
+     * infill areas
+     */
+    void generateTopAndBottomMostSkinSurfaces(SliceLayerPart& part);
+
+    /*!
+     * Helper function to calculate and return the areas which are 'directly' under air.
+     *
+     * \param part Where to get the SkinParts to get the outline info from
+     * \param roofing_layer_count The number of layers above the layer which we are looking into
+     */
+    Polygons generateNoAirAbove(SliceLayerPart& part, size_t roofing_layer_count);
+
+    /*!
+     * Helper function to calculate and return the areas which are 'directly' above air.
+     *
+     * \param part Where to get the SkinParts to get the outline info from
+     * \param flooring_layer_count The number of layers below the layer which we are looking into
+     */
+    Polygons generateNoAirBelow(SliceLayerPart& part, size_t flooring_layer_count);
+
+    /*!
+     * Helper function to recalculate the roofing fill and inner infill in roofing layers where the 
+     * insets have to be changed.
+     *
+     * \param part Where to get the SkinParts to get the outline info from
+     * \param skin_part The part where the skin outline information (input) is stored and
+     * where the inner infill and roofing infill areas (output) is stored.
+     */
+    void regenerateRoofingFillAndInnerInfill(SliceLayerPart& part, SkinPart& skin_part);
 
     /*!
      * Generate the skin insets and the inner infill area
@@ -156,13 +198,13 @@ protected:
     const LayerIndex layer_nr; //!< The index of the layer for which to generate the skins and infill.
     SliceMeshStorage& mesh; //!< The storage where the layer outline information (input) is stored and where the skin insets and fill areas (output) are stored.
     const size_t bottom_layer_count; //!< The number of layers of bottom skin
+    const size_t initial_bottom_layer_count; //!< Whether to make bottom skin for the initial layer
     const size_t top_layer_count; //!< The number of layers of top skin
     const size_t wall_line_count; //!< The number of walls, i.e. the number of the wall from which to offset.
     const coord_t skin_line_width; //!< The line width of the skin.
     const coord_t wall_line_width_0; //!< The line width of the outer wall
     const coord_t wall_line_width_x; //!< The line width of the inner most wall
     const coord_t innermost_wall_line_width; //!< width of the innermost wall lines
-    const coord_t infill_skin_overlap; //!< overlap distance between infill and skin
     const size_t skin_inset_count; //!< The number of perimeters to surround the skin
     const bool no_small_gaps_heuristic; //!< A heuristic which assumes there will be no small gaps between bottom and top skin with a z size smaller than the skin size itself
     const bool process_infill; //!< Whether to process infill, i.e. whether there's a positive infill density or there are infill meshes modifying this mesh.
@@ -177,7 +219,6 @@ private:
     static coord_t getSkinLineWidth(const SliceMeshStorage& mesh, const LayerIndex& layer_nr); //!< Compute the skin line width, which might be different for the first layer.
     static coord_t getWallLineWidth0(const SliceMeshStorage& mesh, const LayerIndex& layer_nr); //!< Compute the outer wall line width, which might be different for the first layer
     static coord_t getWallLineWidthX(const SliceMeshStorage& mesh, const LayerIndex& layer_nr); //!< Compute the inner wall line widths, which might be different for the first layer
-    static coord_t getInfillSkinOverlap(const SliceMeshStorage& mesh, const LayerIndex& layer_nr, const coord_t& innermost_wall_line_width); //!< Compute the infill_skin_overlap
 
     /*!
      * Helper function to get the walls of each part which might intersect with \p part_here

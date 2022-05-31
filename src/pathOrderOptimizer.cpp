@@ -1,4 +1,7 @@
-/** Copyright (C) 2013 Ultimaker - Released under terms of the AGPLv3 License */
+//Copyright (c) 2021 Ultimaker B.V.
+//CuraEngine is released under the terms of the AGPLv3 or higher.
+
+#include <map>
 #include "pathOrderOptimizer.h"
 #include "utils/logoutput.h"
 #include "utils/SparsePointGridInclusive.h"
@@ -10,13 +13,17 @@
 
 namespace cura {
 
+constexpr coord_t COINCIDENT_POINT_DISTANCE = 5; // In uM. Points closer than this may be considered overlapping / at the same place
+constexpr coord_t SQUARED_COINCIDENT_POINT_DISTANCE = COINCIDENT_POINT_DISTANCE * COINCIDENT_POINT_DISTANCE;
+
+
 /**
 *
 */
 void PathOrderOptimizer::optimize()
 {
-    bool picked[polygons.size()];
-    memset(picked, false, sizeof(bool) * polygons.size());/// initialized as falses
+    // NOTE: Keep this vector fixed-size, it replaces an (non-standard, sized at runtime) array:
+    std::vector<bool> picked(polygons.size(), false);
     loc_to_line = nullptr;
 
     for (unsigned poly_idx = 0; poly_idx < polygons.size(); ++poly_idx) /// find closest point to initial starting point within each polygon +initialize picked
@@ -72,27 +79,37 @@ void PathOrderOptimizer::optimize()
             if (dist2 < bestDist2 && combing_boundary)
             {
                 // using direct routing, this poly is the closest so far but as the combing boundary
-                // is available, get the combed distance and use that instead
+                // is available see if the travel would cross the combing boundary and, if so, either get
+                // the combed distance and use that instead or increase the distance to make it less attractive
                 if (PolygonUtils::polygonCollidesWithLineSegment(*combing_boundary, p, prev_point))
                 {
-                    if (!loc_to_line)
+                    if ((polygons.size() - poly_order_idx) > 100)
                     {
-                        // the combing boundary has been provided so do the initialisation
-                        // required to be able to calculate realistic travel distances to the start of new paths
-                        const int travel_avoid_distance = 2000; // assume 2mm - not really critical for our purposes
-                        loc_to_line = PolygonUtils::createLocToLineGrid(*combing_boundary, travel_avoid_distance);
+                        // calculating the combing distance for lots of polygons is too time consuming so, instead,
+                        // just increase the distance to penalise travels that hit the combing boundary
+                        dist2 *= 5;
                     }
-                    CombPath comb_path;
-                    if (LinePolygonsCrossings::comb(*combing_boundary, *loc_to_line, p, prev_point, comb_path, -40, 0, false))
+                    else
                     {
-                        float dist = 0;
-                        Point last_point = p;
-                        for (const Point& comb_point : comb_path)
+                        if (!loc_to_line)
                         {
-                            dist += vSize(comb_point - last_point);
-                            last_point = comb_point;
+                            // the combing boundary has been provided so do the initialisation
+                            // required to be able to calculate realistic travel distances to the start of new paths
+                            const int travel_avoid_distance = 2000; // assume 2mm - not really critical for our purposes
+                            loc_to_line = PolygonUtils::createLocToLineGrid(*combing_boundary, travel_avoid_distance);
                         }
-                        dist2 = dist * dist;
+                        CombPath comb_path;
+                        if (LinePolygonsCrossings::comb(*combing_boundary, *loc_to_line, p, prev_point, comb_path, -40, 0, false))
+                        {
+                            float dist = 0;
+                            Point last_point = p;
+                            for (const Point& comb_point : comb_path)
+                            {
+                                dist += vSize(comb_point - last_point);
+                                last_point = comb_point;
+                            }
+                            dist2 = dist * dist;
+                        }
                     }
                 }
             }
@@ -130,22 +147,46 @@ int PathOrderOptimizer::getClosestPointInPolygon(Point prev_point, int poly_idx)
 {
     ConstPolygonRef poly = *polygons[poly_idx];
 
-    int best_point_idx = -1;
-    float best_point_score = std::numeric_limits<float>::infinity();
-    Point p0 = poly.back();
+    // Find most extreme point in one direction*. For the 'actual loop' (see below), start from this point,
+    // so it can act as a 'tie breaker' if all differences in dist-score for a polygon fall within epsilon.
+    // *) Direction/point should be equal to user-specified point if available, should be an arbitrary point outside of the BP otherwise.
+    constexpr coord_t EPSILON = 25; // = 5^2 square micron
+    unsigned int start_from_pos = 0;
+    const Point focus_fixed_point =
+        (config.type == EZSeamType::USER_SPECIFIED) ?
+        config.pos :
+        Point(0, std::sqrt(std::numeric_limits<coord_t>::max()));  // NOTE: Use sqrt, so the squared size can be used when comparing distances.
+    coord_t smallest_dist_sqd = std::numeric_limits<coord_t>::max();
     for (unsigned int point_idx = 0; point_idx < poly.size(); point_idx++)
     {
+        const coord_t dist_sqd = vSize2(focus_fixed_point - poly[point_idx]);
+        if (dist_sqd < smallest_dist_sqd)
+        {
+            start_from_pos = point_idx;
+            smallest_dist_sqd = dist_sqd;
+        }
+    }
+    const unsigned int end_before_pos = poly.size() + start_from_pos;
+
+    // Loop over the polygon to find the 'best' index given all the parameters.
+    int best_point_idx = -1;
+    float best_point_score = std::numeric_limits<float>::infinity();
+    Point p0 = poly[(start_from_pos - 1 + poly.size()) % poly.size()];
+    for (unsigned int point_idx_without_modulo = start_from_pos; point_idx_without_modulo < end_before_pos; point_idx_without_modulo++)
+    {
+        const unsigned int point_idx = point_idx_without_modulo % poly.size();
+
         const Point& p1 = poly[point_idx];
         const Point& p2 = poly[(point_idx + 1) % poly.size()];
         // when type is SHARPEST_CORNER, actual distance is ignored, we use a fixed distance and decision is based on curvature only
-        float dist_score = (config.type == EZSeamType::SHARPEST_CORNER && config.corner_pref != EZSeamCornerPrefType::Z_SEAM_CORNER_PREF_NONE)? 10000 : vSize2(p1 - prev_point);
+        float dist_score = (config.type == EZSeamType::SHARPEST_CORNER && config.corner_pref != EZSeamCornerPrefType::Z_SEAM_CORNER_PREF_NONE) ? MM2INT(10) : vSize2(p1 - prev_point);
         const float corner_angle = LinearAlg2D::getAngleLeft(p0, p1, p2) / M_PI; // 0 -> 2
         float corner_shift;
         if (config.type == EZSeamType::SHORTEST)
         {
             // the more a corner satisfies our criteria, the closer it appears to be
             // shift 10mm for a very acute corner
-            corner_shift = 10000 * 10000;
+            corner_shift = MM2INT(10) * MM2INT(10);
         }
         else
         {
@@ -158,7 +199,7 @@ int PathOrderOptimizer::getClosestPointInPolygon(Point prev_point, int poly_idx)
         switch (config.corner_pref)
         {
             case EZSeamCornerPrefType::Z_SEAM_CORNER_PREF_INNER:
-                if (corner_angle > 1)
+                if (corner_angle > 1) //Is an inner corner.
                 {
                     // p1 lies on a concave curve so reduce the distance to favour it
                     // the more concave the curve, the more we reduce the distance
@@ -166,7 +207,7 @@ int PathOrderOptimizer::getClosestPointInPolygon(Point prev_point, int poly_idx)
                 }
                 break;
             case EZSeamCornerPrefType::Z_SEAM_CORNER_PREF_OUTER:
-                if (corner_angle < 1)
+                if (corner_angle < 1) //Is an outer corner.
                 {
                     // p1 lies on a convex curve so reduce the distance to favour it
                     // the more convex the curve, the more we reduce the distance
@@ -177,12 +218,23 @@ int PathOrderOptimizer::getClosestPointInPolygon(Point prev_point, int poly_idx)
                 // the more curved the region, the more we reduce the distance
                 dist_score -= fabs(corner_angle - 1) * corner_shift;
                 break;
+            case EZSeamCornerPrefType::Z_SEAM_CORNER_PREF_WEIGHTED:
+            {
+                //More curve is better score (reduced distance), but slightly in favour of concave curves.
+                float dist_score_corner = fabs(corner_angle - 1) * corner_shift;
+                if (corner_angle > 1) //Is an inner corner.
+                {
+                    dist_score_corner *= 2;
+                }
+                dist_score -= dist_score_corner;
+                break;
+            }
             case EZSeamCornerPrefType::Z_SEAM_CORNER_PREF_NONE:
             default:
                 // do nothing
                 break;
         }
-        if (dist_score < best_point_score)
+        if ((dist_score - EPSILON) < best_point_score)
         {
             best_point_idx = point_idx;
             best_point_score = dist_score;
@@ -199,7 +251,7 @@ int PathOrderOptimizer::getRandomPointInPolygon(int poly_idx)
 
 static inline bool pointsAreCoincident(const Point& a, const Point& b)
 {
-    return vSize2(a - b) < 25; // points are closer than 5uM, consider them coincident
+    return vSize2(a - b) < SQUARED_COINCIDENT_POINT_DISTANCE; // points are closer than 5uM, consider them coincident
 }
 
 /**
@@ -209,7 +261,8 @@ void LineOrderOptimizer::optimize(bool find_chains)
 {
     const int grid_size = 2000; // the size of the cells in the hash grid. TODO
     SparsePointGridInclusive<unsigned int> line_bucket_grid(grid_size);
-    bool picked[polygons.size()];
+    // NOTE: Keep this vector fixed-size, it replaces an (non-standard, sized at runtime) array:
+    std::vector<bool> picked(polygons.size(), false);
 
     loc_to_line = nullptr;
 
@@ -233,7 +286,6 @@ void LineOrderOptimizer::optimize(bool find_chains)
 
         line_bucket_grid.insert(poly[0], poly_idx);
         line_bucket_grid.insert(poly[1], poly_idx);
-        picked[poly_idx] = false;
     }
 
     // a map with an entry for each chain end discovered
@@ -307,7 +359,7 @@ void LineOrderOptimizer::optimize(bool find_chains)
         float best_score = std::numeric_limits<float>::infinity(); // distance score for the best next line
 
         const int close_point_radius = 5000;
-        
+
         // for the first line we would prefer a line that is at the end of a sequence of connected lines (think zigzag) and
         // so we only consider the closest line when looking for the second line onwards
         if (order_idx > 0)
@@ -316,20 +368,21 @@ void LineOrderOptimizer::optimize(bool find_chains)
             // this will find the next line segment in a chain
             for(unsigned int close_line_idx : line_bucket_grid.getNearbyVals(prev_point, 10))
             {
-                if (picked[close_line_idx] || polygons[close_line_idx]->size() < 1)
+                if (picked[close_line_idx]
+                    || !(pointsAreCoincident(prev_point,(*polygons[close_line_idx])[0]) || pointsAreCoincident(prev_point, (*polygons[close_line_idx])[1])))
                 {
                     continue;
                 }
                 updateBestLine(close_line_idx, best_line_idx, best_score, prev_point);
             }
         }
-        
+
         if (best_line_idx == -1)
         {
             // we didn't find a chained line segment so now look for any lines that start within close_point_radius
             for(unsigned int close_line_idx : line_bucket_grid.getNearbyVals(prev_point, close_point_radius))
             {
-                if (picked[close_line_idx] || polygons[close_line_idx]->size() < 1)
+                if (picked[close_line_idx])
                 {
                     continue;
                 }
@@ -398,11 +451,10 @@ void LineOrderOptimizer::optimize(bool find_chains)
         {
             for (unsigned int poly_idx = 0; poly_idx < polygons.size(); poly_idx++)
             {
-                if (picked[poly_idx] || polygons[poly_idx]->size() < 1) /// skip single-point-polygons
+                if (picked[poly_idx])
                 {
                     continue;
                 }
-                assert(polygons[poly_idx]->size() == 2);
 
                 updateBestLine(poly_idx, best_line_idx, best_score, prev_point);
 
@@ -412,7 +464,6 @@ void LineOrderOptimizer::optimize(bool find_chains)
         if (best_line_idx > -1) /// should always be true; we should have been able to identify the best next polygon
         {
             ConstPolygonRef best_line = *polygons[best_line_idx];
-            assert(best_line.size() == 2);
 
             int line_start_point_idx = polyStart[best_line_idx];
             int line_end_point_idx = line_start_point_idx * -1 + 1; /// 1 -> 0 , 0 -> 1
@@ -438,7 +489,7 @@ float LineOrderOptimizer::combingDistance2(const Point &p0, const Point &p1)
     if (loc_to_line == nullptr)
     {
         // do the initialisation required to be able to calculate realistic travel distances to the start of new paths
-        loc_to_line = PolygonUtils::createLocToLineGrid(*combing_boundary, 1000); // 1mm grid to reduce computation time
+        loc_to_line = PolygonUtils::createLocToLineGrid(*combing_boundary, MM2INT(1)); // 1mm grid to reduce computation time
     }
 
     CombPath comb_path;
@@ -456,7 +507,7 @@ float LineOrderOptimizer::combingDistance2(const Point &p0, const Point &p1)
 
     // couldn't comb, fall back to a large distance
 
-    return vSize2f(p1 - p0) * 10000;
+    return vSize2f(p1 - p0) * MM2INT(10);
 }
 
 /*

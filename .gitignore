@@ -51,6 +51,9 @@ nbproject/*
 .*.swp
 .vscode
 .vs
+.cproject
+.project
+.settings
 
 ## Documentation.
 documentation/html/*

@@ -1,11 +1,18 @@
-//Copyright (c) 2018 Ultimaker B.V.
+//Copyright (c) 2020 Ultimaker B.V.
 //CuraEngine is released under the terms of the AGPLv3 or higher.
 
 #include "Application.h" //To get settings.
+#include "ExtruderTrain.h"
 #include "FffProcessor.h" //To create a mesh group with if none is provided.
+#include "raft.h"
+#include "Slice.h"
 #include "sliceDataStorage.h"
+#include "infill/LightningGenerator.h"
+#include "infill/SierpinskiFillProvider.h"
 #include "infill/SubDivCube.h" // For the destructor
 #include "infill/DensityProvider.h" // for destructor
+#include "utils/math.h" //For PI.
+#include "utils/logoutput.h"
 
 
 namespace cura
@@ -132,12 +139,14 @@ Polygons& SliceLayer::getInnermostWalls(const size_t max_inset, const SliceMeshS
             {
                 // there are some regions where the 2nd wall is missing so we must merge the 2nd wall outline
                 // with the portions of outer we just calculated
-
-                result.add(part.insets[1].offset(half_line_width_x).unionPolygons(outer_where_there_are_no_inner_insets.offset(half_line_width_0 + 15)).offset(-std::min(half_line_width_0, half_line_width_x)));
+                // NOTE - expanding the 2nd wall by an extra factor of 2 is needed to successfully merge tiny 2nd wall outlines with sharp corners into the outer wall
+                // the effect of the extra expansion is that the boundary will hug the outline of the 2nd wall regions rather than its centre line
+                result.add(part.insets[1].offset(2*half_line_width_x).unionPolygons(outer_where_there_are_no_inner_insets.offset(half_line_width_0))
+                    .offset(-std::min(half_line_width_0, half_line_width_x)).intersection(outer));
             }
             else
             {
-                // the 2nd wall is complete so use it verbatim
+                // the 2nd wall is complete so use its centre line
                 result.add(part.insets[1]);
             }
         }
@@ -158,6 +167,7 @@ SliceMeshStorage::SliceMeshStorage(Mesh* mesh, const size_t slice_layer_count)
 , bounding_box(mesh->getAABB())
 , base_subdiv_cube(nullptr)
 , cross_fill_provider(nullptr)
+, lightning_generator(nullptr)
 {
     layers.resize(slice_layer_count);
 }
@@ -172,10 +182,19 @@ SliceMeshStorage::~SliceMeshStorage()
     {
         delete cross_fill_provider;
     }
+    if (lightning_generator)
+    {
+        delete lightning_generator;
+    }
 }
 
 bool SliceMeshStorage::getExtruderIsUsed(const size_t extruder_nr) const
 {
+    if (settings.get<bool>("anti_overhang_mesh")
+        || settings.get<bool>("support_mesh"))
+    { // object is not printed as object, but as support.
+        return false;
+    }
     if (settings.get<bool>("magic_spiralize"))
     {
         if (settings.get<ExtruderTrain&>("wall_0_extruder_nr").extruder_nr == extruder_nr)
@@ -204,7 +223,8 @@ bool SliceMeshStorage::getExtruderIsUsed(const size_t extruder_nr) const
     {
         return true;
     }
-    if ((settings.get<size_t>("top_layers") > 0 || settings.get<size_t>("bottom_layers") > 0) && settings.get<size_t>("roofing_layer_count") > 0 && settings.get<ExtruderTrain&>("roofing_extruder_nr").extruder_nr == extruder_nr)
+    const size_t roofing_layer_count = std::min(settings.get<size_t>("roofing_layer_count"), settings.get<size_t>("top_layers"));
+    if (roofing_layer_count > 0 && settings.get<ExtruderTrain&>("roofing_extruder_nr").extruder_nr == extruder_nr)
     {
         return true;
     }
@@ -343,8 +363,16 @@ std::vector<RetractionConfig> SliceDataStorage::initializeRetractionConfigs()
     return ret;
 }
 
+std::vector<WipeScriptConfig> SliceDataStorage::initializeWipeConfigs()
+{
+    std::vector<WipeScriptConfig> ret;
+    ret.resize(Application::getInstance().current_slice->scene.extruders.size());
+    return ret;
+}
+
 SliceDataStorage::SliceDataStorage()
 : print_layer_count(0)
+, wipe_config_per_extruder(initializeWipeConfigs())
 , retraction_config_per_extruder(initializeRetractionConfigs())
 , extruder_switch_retraction_config_per_extruder(initializeRetractionConfigs())
 , max_print_height_second_to_last_extruder(-1)
@@ -359,13 +387,15 @@ SliceDataStorage::SliceDataStorage()
     }
     machine_size.include(machine_min);
     machine_size.include(machine_max);
+
+    std::fill(skirt_brim_max_locked_part_order, skirt_brim_max_locked_part_order + MAX_EXTRUDERS, 0);
 }
 
-Polygons SliceDataStorage::getLayerOutlines(const LayerIndex layer_nr, bool include_helper_parts, bool external_polys_only) const
+Polygons SliceDataStorage::getLayerOutlines(const LayerIndex layer_nr, const bool include_support, const bool include_prime_tower, const bool external_polys_only, const bool for_brim) const
 {
     if (layer_nr < 0 && layer_nr < -static_cast<LayerIndex>(Raft::getFillerLayerCount()))
     { // when processing raft
-        if (include_helper_parts)
+        if (include_support)
         {
             if (external_polys_only)
             {
@@ -390,7 +420,6 @@ Polygons SliceDataStorage::getLayerOutlines(const LayerIndex layer_nr, bool incl
     else 
     {
         Polygons total;
-        coord_t maximum_resolution = std::numeric_limits<coord_t>::max();
         if (layer_nr >= 0)
         {
             for (const SliceMeshStorage& mesh : meshes)
@@ -400,15 +429,21 @@ Polygons SliceDataStorage::getLayerOutlines(const LayerIndex layer_nr, bool incl
                     continue;
                 }
                 const SliceLayer& layer = mesh.layers[layer_nr];
-                layer.getOutlines(total, external_polys_only);
+                if (for_brim)
+                {
+                    total.add(layer.getOutlines(external_polys_only).offset(mesh.settings.get<coord_t>("brim_gap")));
+                }
+                else
+                {
+                    layer.getOutlines(total, external_polys_only);
+                }
                 if (mesh.settings.get<ESurfaceMode>("magic_mesh_surface_mode") != ESurfaceMode::NORMAL)
                 {
-                    total = total.unionPolygons(layer.openPolyLines.offsetPolyLine(100));
+                    total = total.unionPolygons(layer.openPolyLines.offsetPolyLine(MM2INT(0.1)));
                 }
-                maximum_resolution = std::min(maximum_resolution, mesh.settings.get<coord_t>("meshfix_maximum_resolution"));
             }
         }
-        if (include_helper_parts)
+        if (include_support)
         {
             const SupportLayer& support_layer = support.supportLayers[std::max(LayerIndex(0), layer_nr)];
             if (support.generated) 
@@ -420,12 +455,14 @@ Polygons SliceDataStorage::getLayerOutlines(const LayerIndex layer_nr, bool incl
                 total.add(support_layer.support_bottom);
                 total.add(support_layer.support_roof);
             }
+        }
+        if (include_prime_tower)
+        {
             if (primeTower.enabled)
             {
-                total.add(primeTower.outer_poly);
+                total.add(layer_nr == 0 ? primeTower.outer_poly_first_layer : primeTower.outer_poly);
             }
         }
-        total.simplify(maximum_resolution, maximum_resolution);
         return total;
     }
 }
@@ -457,7 +494,7 @@ std::vector<bool> SliceDataStorage::getExtrudersUsed() const
     // support is presupposed to be present...
     for (const SliceMeshStorage& mesh : meshes)
     {
-        if (mesh.settings.get<bool>("support_enable") || mesh.settings.get<bool>("support_tree_enable") || mesh.settings.get<bool>("support_mesh"))
+        if (mesh.settings.get<bool>("support_enable") || mesh.settings.get<bool>("support_mesh"))
         {
             ret[mesh_group_settings.get<ExtruderTrain&>("support_extruder_nr_layer_0").extruder_nr] = true;
             ret[mesh_group_settings.get<ExtruderTrain&>("support_infill_extruder_nr").extruder_nr] = true;
@@ -516,7 +553,7 @@ std::vector<bool> SliceDataStorage::getExtrudersUsed(LayerIndex layer_nr) const
         { // process brim/skirt
             for (size_t extruder_nr = 0; extruder_nr < Application::getInstance().current_slice->scene.extruders.size(); extruder_nr++)
             {
-                if (skirt_brim[extruder_nr].size() > 0)
+                if(!skirt_brim[extruder_nr].empty())
                 {
                     ret[extruder_nr] = true;
                     continue;
@@ -580,6 +617,70 @@ bool SliceDataStorage::getExtruderPrimeBlobEnabled(const size_t extruder_nr) con
 
     const ExtruderTrain& train = Application::getInstance().current_slice->scene.extruders[extruder_nr];
     return train.settings.get<bool>("prime_blob_enable");
+}
+
+Polygon SliceDataStorage::getMachineBorder(bool adhesion_offset) const
+{
+    const Settings& mesh_group_settings = Application::getInstance().current_slice->scene.current_mesh_group->settings;
+
+    Polygon border{};
+    switch(mesh_group_settings.get<BuildPlateShape>("machine_shape"))
+    {
+        case BuildPlateShape::ELLIPTIC:
+        {
+            //Construct an ellipse to approximate the build volume.
+            const coord_t width = machine_size.max.x - machine_size.min.x;
+            const coord_t depth = machine_size.max.y - machine_size.min.y;
+            constexpr unsigned int circle_resolution = 50;
+            for (unsigned int i = 0; i < circle_resolution; i++)
+            {
+                const double angle = M_PI * 2 * i / circle_resolution;
+                border.emplace_back(machine_size.getMiddle().x + std::cos(angle) * width / 2,
+                                    machine_size.getMiddle().y + std::sin(angle) * depth / 2);
+            }
+            break;
+        }
+        case BuildPlateShape::RECTANGULAR:
+        default:
+            border = machine_size.flatten().toPolygon();
+            break;
+    }
+    if (!adhesion_offset) {
+        return border;
+    }
+
+    coord_t adhesion_size = 0; //Make sure there is enough room for the platform adhesion around support.
+    const ExtruderTrain& adhesion_extruder = mesh_group_settings.get<ExtruderTrain&>("adhesion_extruder_nr");
+    coord_t extra_skirt_line_width = 0;
+    const std::vector<bool> is_extruder_used = getExtrudersUsed();
+    for (size_t extruder_nr = 0; extruder_nr < Application::getInstance().current_slice->scene.extruders.size(); extruder_nr++)
+    {
+        if (extruder_nr == adhesion_extruder.extruder_nr || !is_extruder_used[extruder_nr]) //Unused extruders and the primary adhesion extruder don't generate an extra skirt line.
+        {
+            continue;
+        }
+        const ExtruderTrain& other_extruder = Application::getInstance().current_slice->scene.extruders[extruder_nr];
+        extra_skirt_line_width += other_extruder.settings.get<coord_t>("skirt_brim_line_width") * other_extruder.settings.get<Ratio>("initial_layer_line_width_factor");
+    }
+    switch (mesh_group_settings.get<EPlatformAdhesion>("adhesion_type"))
+    {
+        case EPlatformAdhesion::BRIM:
+            adhesion_size = adhesion_extruder.settings.get<coord_t>("skirt_brim_line_width") * adhesion_extruder.settings.get<Ratio>("initial_layer_line_width_factor") * adhesion_extruder.settings.get<size_t>("brim_line_count") + extra_skirt_line_width;
+            break;
+        case EPlatformAdhesion::RAFT:
+            adhesion_size = adhesion_extruder.settings.get<coord_t>("raft_margin");
+            break;
+        case EPlatformAdhesion::SKIRT:
+            adhesion_size = adhesion_extruder.settings.get<coord_t>("skirt_gap") + adhesion_extruder.settings.get<coord_t>("skirt_brim_line_width") * adhesion_extruder.settings.get<Ratio>("initial_layer_line_width_factor") * adhesion_extruder.settings.get<size_t>("skirt_line_count") + extra_skirt_line_width;
+            break;
+        case EPlatformAdhesion::NONE:
+            adhesion_size = 0;
+            break;
+        default: //Also use 0.
+            log("Unknown platform adhesion type! Please implement the width of the platform adhesion here.");
+            break;
+    }
+    return border.offset(-adhesion_size)[0];
 }
 
 

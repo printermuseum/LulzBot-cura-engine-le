@@ -1,7 +1,12 @@
-//Copyright (c) 2017 Ultimaker B.V.
+//Copyright (c) 2020 Ultimaker B.V.
 //CuraEngine is released under the terms of the AGPLv3 or higher.
 
+#include "ExtruderTrain.h"
+#include "FffGcodeWriter.h"
 #include "InsetOrderOptimizer.h"
+#include "LayerPlan.h"
+#include "wallOverlap.h"
+#include "utils/logoutput.h"
 
 namespace cura
 {
@@ -28,8 +33,13 @@ void InsetOrderOptimizer::moveInside()
     // try to move p inside the outer wall by 1.1 times the outer wall line width
     if (PolygonUtils::moveInside(part.insets[0], p, outer_wall_line_width * 1.1f) != NO_INDEX)
     {
+        if (!retraction_region_calculated)
+        {
+            retraction_region = part.insets[0].offset(-outer_wall_line_width);
+            retraction_region_calculated = true;
+        }
         // move to p if it is not closer than a line width from the centre line of the outer wall
-        if (part.insets[0].offset(-outer_wall_line_width).inside(p))
+        if (retraction_region.inside(p))
         {
             gcode_layer.addTravel_simple(p);
             gcode_layer.forceNewPathStart();
@@ -42,7 +52,7 @@ void InsetOrderOptimizer::moveInside()
             if (PolygonUtils::moveInside(part.insets[0], p, outer_wall_line_width * 1.1f) != NO_INDEX)
             {
                 // move to p if it is not closer than a line width from the centre line of the outer wall
-                if (part.insets[0].offset(-outer_wall_line_width).inside(p))
+                if (retraction_region.inside(p))
                 {
                     gcode_layer.addTravel_simple(p);
                     gcode_layer.forceNewPathStart();
@@ -67,7 +77,7 @@ void InsetOrderOptimizer::processHoleInsets()
     const coord_t max_gap = std::max(wall_line_width_0, wall_line_width_x) * 1.1f; // if polys are closer than this, they are considered adjacent
     const coord_t wall_0_wipe_dist = mesh.settings.get<coord_t>("wall_0_wipe_dist");
     const bool retract_before_outer_wall = mesh.settings.get<bool>("travel_retract_before_outer_wall");
-    const bool outer_inset_first = mesh.settings.get<coord_t>("outer_inset_first")
+    const bool outer_inset_first = mesh.settings.get<bool>("outer_inset_first")
         || (layer_nr == 0 && mesh.settings.get<EPlatformAdhesion>("adhesion_type") == EPlatformAdhesion::BRIM);
     const unsigned int num_insets = part.insets.size();
     constexpr float flow = 1.0;
@@ -136,7 +146,7 @@ void InsetOrderOptimizer::processHoleInsets()
         start_point = (*inset_polys[0][0])[outer_poly_start_idx];
     }
     Polygons comb_boundary(*gcode_layer.getCombBoundaryInside());
-    comb_boundary.simplify(100, 100);
+    comb_boundary.simplify(MM2INT(0.1), MM2INT(0.1));
     PathOrderOptimizer order_optimizer(start_point, z_seam_config, &comb_boundary);
     for (unsigned int poly_idx = 1; poly_idx < inset_polys[0].size(); poly_idx++)
     {
@@ -286,12 +296,16 @@ void InsetOrderOptimizer::processHoleInsets()
                 const unsigned outer_poly_idx = order_optimizer.polyOrder[outer_poly_order_idx];
                 unsigned outer_poly_start_idx = gcode_layer.locateFirstSupportedVertex(hole_outer_wall[0], order_optimizer.polyStart[outer_poly_idx]);
 
-                // detect special case where where the z-seam is located on the sharpest corner and there is only 1 hole and
+                // detect special case where the z-seam is located on the sharpest corner and there is only 1 hole and
                 // the gap between the walls is just a few line widths
-                if (z_seam_config.type == EZSeamType::SHARPEST_CORNER && inset_polys[0].size() == 2 && PolygonUtils::polygonOutlinesAdjacent(*inset_polys[0][1], *inset_polys[0][0], max_gap * 4))
+                if (z_seam_config.type == EZSeamType::SHARPEST_CORNER && inset_polys[0].size() == 2)
                 {
                     // align z-seam of hole with z-seam of outer wall - makes a nicer job when printing tubes
-                    outer_poly_start_idx = PolygonUtils::findNearestVert(start_point, hole_outer_wall.back());
+                    const size_t aligned_idx = PolygonUtils::findNearestVert(start_point, hole_outer_wall.back());
+                    if(vSize2(hole_outer_wall[0][aligned_idx] - start_point) < max_gap * max_gap * 16) //This aligned position is not too far from the outside.
+                    {
+                        outer_poly_start_idx = aligned_idx;
+                    }
                 }
                 const Point z_seam_location = hole_outer_wall[0][outer_poly_start_idx];
                 // move to the location of the vertex in the outermost enclosing inset that's closest to the z seam location
@@ -347,7 +361,6 @@ void InsetOrderOptimizer::processOuterWallInsets(const bool include_outer, const
 
     ConstPolygonRef outer_wall = *inset_polys[0][0];
     Polygons part_inner_walls;
-    int num_level_1_insets = 0;
 
     if (include_inners)
     {
@@ -357,7 +370,6 @@ void InsetOrderOptimizer::processOuterWallInsets(const bool include_outer, const
             ConstPolygonRef inner = *inset_polys[1][level_1_wall_idx];
             if (PolygonUtils::polygonsIntersect(inner, outer_wall))
             {
-                ++num_level_1_insets;
                 part_inner_walls.add(inner);
                 // consume the level 1 inset
                 inset_polys[1].erase(inset_polys[1].begin() + level_1_wall_idx);
@@ -403,35 +415,38 @@ void InsetOrderOptimizer::processOuterWallInsets(const bool include_outer, const
         const unsigned outer_poly_start_idx = gcode_layer.locateFirstSupportedVertex(*inset_polys[0][0], order_optimizer.polyStart[0]);
         const Point z_seam_location = (*inset_polys[0][0])[outer_poly_start_idx];
 
+        std::function<void(void)> addInnerWalls = [this, part_inner_walls, outer_inset_first, z_seam_location]()
+        {
+            Polygons boundary(*gcode_layer.getCombBoundaryInside());
+            ZSeamConfig inner_walls_z_seam_config;
+            PathOrderOptimizer orderOptimizer(z_seam_location, inner_walls_z_seam_config, &boundary);
+            orderOptimizer.addPolygons(part_inner_walls);
+            orderOptimizer.optimize();
+            if (!outer_inset_first)
+            {
+                // reverse the optimized order so we end up as near to the outline z-seam as possible
+                std::reverse(orderOptimizer.polyOrder.begin(), orderOptimizer.polyOrder.end());
+            }
+            constexpr coord_t wall_0_wipe_dist = 0;
+            constexpr float flow_ratio = 1.0;
+            constexpr bool always_retract = false;
+            for (unsigned int wall_idx : orderOptimizer.polyOrder)
+            {
+                gcode_layer.addWall(part_inner_walls[wall_idx], orderOptimizer.polyStart[wall_idx], mesh, mesh_config.insetX_config, mesh_config.bridge_insetX_config, wall_overlapper_x, wall_0_wipe_dist, flow_ratio, always_retract);
+            }
+        };
+
         if (outer_inset_first)
         {
             if (include_outer && extruder_nr == mesh.settings.get<ExtruderTrain&>("wall_0_extruder_nr").extruder_nr)
             {
                 gcode_layer.addWall(*inset_polys[0][0], outer_poly_start_idx, mesh, mesh_config.inset0_config, mesh_config.bridge_inset0_config, wall_overlapper_0, wall_0_wipe_dist, flow, retract_before_outer_wall);
             }
-            else
-            {
-                // as we may have been printing holes after the outer inset was printed, add this move to the start point of the inner wall we want to be printed first
-                const Point dest = part_inner_walls[0][PolygonUtils::findNearestVert(z_seam_location, part_inner_walls[0])];
-                gcode_layer.addTravel(dest);
-            }
-            gcode_layer.addWalls(part_inner_walls, mesh, mesh_config.insetX_config, mesh_config.bridge_insetX_config, wall_overlapper_x);
+            addInnerWalls();
         }
         else
         {
-            // reverse order of inner walls to increase chance of them being printed from inside to outside
-            std::reverse(part_inner_walls.begin(), part_inner_walls.end());
-
-            // just like we did for the holes, ensure that a single outer wall inset is started close to the z seam position
-            // but if there is more than one outer wall level 1 inset, don't bother to move as it may actually be a waste of time because
-            // there may not be an inset immediately inside of where the z seam is located so we would end up moving again anyway
-            if (num_level_1_insets == 1)
-            {
-                // move to the location of the vertex in the innermost inset that's closest to the z seam location
-                const Point dest = part_inner_walls[0][PolygonUtils::findNearestVert(z_seam_location, part_inner_walls[0])];
-                gcode_layer.addTravel(dest);
-            }
-            gcode_layer.addWalls(part_inner_walls, mesh, mesh_config.insetX_config, mesh_config.bridge_insetX_config, wall_overlapper_x);
+            addInnerWalls();
             if (include_outer && extruder_nr == mesh.settings.get<ExtruderTrain&>("wall_0_extruder_nr").extruder_nr)
             {
                 gcode_layer.addWall(*inset_polys[0][0], outer_poly_start_idx, mesh, mesh_config.inset0_config, mesh_config.bridge_inset0_config, wall_overlapper_0, wall_0_wipe_dist, flow, retract_before_outer_wall);

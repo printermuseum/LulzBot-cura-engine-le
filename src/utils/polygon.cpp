@@ -1,4 +1,4 @@
-//Copyright (c) 2017 Ultimaker B.V.
+//Copyright (c) 2022 Ultimaker B.V.
 //CuraEngine is released under the terms of the AGPLv3 or higher.
 
 #include "polygon.h"
@@ -7,7 +7,7 @@
 
 #include "ListPolyIt.h"
 
-namespace cura 
+namespace cura
 {
 
 size_t ConstPolygonRef::size() const
@@ -20,7 +20,7 @@ bool ConstPolygonRef::empty() const
     return path->empty();
 }
 
-bool ConstPolygonRef::shorterThan(int64_t check_length) const
+bool ConstPolygonRef::shorterThan(const coord_t check_length) const
 {
     const ConstPolygonRef& polygon = *this;
     const Point* p0 = &polygon.back();
@@ -44,7 +44,7 @@ bool ConstPolygonRef::_inside(Point p, bool border_result) const
     {
         return false;
     }
-    
+
     int crossings = 0;
     Point p0 = back();
     for(unsigned int n=0; n<size(); n++)
@@ -83,13 +83,13 @@ bool Polygons::empty() const
 
 Polygons Polygons::approxConvexHull(int extra_outset)
 {
-    constexpr int overshoot = 100000; //10cm (hard-coded value).
+    constexpr int overshoot = MM2INT(100); //10cm (hard-coded value).
 
     Polygons convex_hull;
     //Perform the offset for each polygon one at a time.
     //This is necessary because the polygons may overlap, in which case the offset could end up in an infinite loop.
     //See http://www.angusj.com/delphi/clipper/documentation/Docs/Units/ClipperLib/Classes/ClipperOffset/_Body.htm
-    for (const ClipperLib::Path path : paths)
+    for (const ClipperLib::Path& path : paths)
     {
         Polygons offset_result;
         ClipperLib::ClipperOffset offsetter(1.2, 10.0);
@@ -152,7 +152,7 @@ bool Polygons::insideOld(Point p, bool border_result) const
     {
         return false;
     }
-    
+
     int crossings = 0;
     for (const ClipperLib::Path& poly : thiss)
     {
@@ -181,12 +181,11 @@ unsigned int Polygons::findInside(Point p, bool border_result)
     {
         return false;
     }
-    
-    int64_t min_x[size()];
-    std::fill_n(min_x, size(), std::numeric_limits<int64_t>::max());  // initialize with int.max
-    int crossings[size()];
-    std::fill_n(crossings, size(), 0);  // initialize with zeros
-    
+
+    // NOTE: Keep these vectors fixed-size, they replace an (non-standard, sized at runtime) arrays.
+    std::vector<int64_t> min_x(size(), std::numeric_limits<int64_t>::max());
+    std::vector<int64_t> crossings(size());
+
     for (unsigned int poly_idx = 0; poly_idx < size(); poly_idx++)
     {
         PolygonRef poly = thiss[poly_idx];
@@ -202,7 +201,7 @@ unsigned int Polygons::findInside(Point p, bool border_result)
                 {
                     x = p0.X;
                 }
-                else 
+                else
                 {
                     x = p0.X + (p1.X-p0.X) * (p.Y-p0.Y) / (p1.Y-p0.Y);
                 }
@@ -218,7 +217,7 @@ unsigned int Polygons::findInside(Point p, bool border_result)
             p0 = p1;
         }
     }
-    
+
     int64_t min_x_uneven = std::numeric_limits<int64_t>::max();
     unsigned int ret = NO_INDEX;
     unsigned int n_unevens = 0;
@@ -248,6 +247,20 @@ Polygons Polygons::intersectionPolyLines(const Polygons& polylines) const
     Polygons ret;
     ret.addPolyTreeNodeRecursive(result);
     return ret;
+}
+
+Polygons& Polygons::cut(const Polygons& tool)
+{
+    ClipperLib::PolyTree interior_segments_tree;
+    tool.lineSegmentIntersection(*this, interior_segments_tree);
+    ClipperLib::Paths interior_segments;
+    ClipperLib::OpenPathsFromPolyTree(interior_segments_tree, interior_segments);
+    this->clear();
+    for (const std::vector<ClipperLib::IntPoint>& interior_segment : interior_segments)
+    {
+        this->addLine(interior_segment[0], interior_segment[1]);
+    }
+    return *this;
 }
 
 coord_t Polygons::polyLineLength() const
@@ -296,166 +309,138 @@ Polygons ConstPolygonRef::offset(int distance, ClipperLib::JoinType join_type, d
     return ret;
 }
 
-void PolygonRef::simplify(int smallest_line_segment_squared, int allowed_error_distance_squared)
+
+
+
+void PolygonRef::simplify(const coord_t smallest_line_segment_squared, const coord_t allowed_error_distance_squared)
 {
     if (size() < 3)
     {
         clear();
         return;
     }
-
-// Algorithm Explanation:
-// initial: 1
-// after stage I: 2
-// after first step of stage II: 3
-//
-//                       111111111111111111111111111
-//                      1         22 332222         1
-//                     1       222  3  3   222       1
-//                    1      22    3   3      222     1
-//                    1   222      3    3        2222 1
-//                   1 222        3      3           221
-//                  122          3       3              12
-//                 12            3        3              1
-//                 12           3          3             1
-//                1 2          3            3            21
-//               1  2          3            3            21
-//               1  2         3              3          2  1
-//              1    2        3               3         2  1
-//              1    2       3                 3        2   1
-//             1     2      3                  3        2   1
-//              1    2      3                   3       2    1
-//               1    2    3                     3      2    1
-//                1   2   3                      3     2    1
-//                 1  2   3                       3    2   1
-//                  1  2 3                         3   2  1
-//                   1 23                           3  2 1
-//                    123                           3  21
-//                     1                             321
-//                                                    1
-//
-// this is neccesary in order to avoid the case where a long segment is followed by a lot of small segments would get simplified to a long segment going to the wrong end point
-//  .......                _                 _______
-// |                      /                 |
-// |     would become    /    instead of    |
-// |                    /                   |
-//
-// therefore every time a vert is removed the next is kept (for the moment)
-//
-// .......            ._._._._.         .___.___.          .________
-// |                  |                 |                  |
-// |    will  become  |    will become  |     will become  |
-// |                  |                 |                  |
-//
-
-    ClipperLib::Path this_path = *path;
-    coord_t min_length_2 = std::min(smallest_line_segment_squared, allowed_error_distance_squared);
-
-    ListPolygon result_list_poly;
-    result_list_poly.emplace_back(path->front());
-
-    std::vector<ListPolyIt> skipped_verts;
-    // add the first point as starting point for the algorithm
-    // whether the first point has to be removed is checked separately afterwards
-    skipped_verts.emplace_back(result_list_poly, result_list_poly.begin());
-
-    char here_is_beyond_line = 0;
-    { // stage I: convert to a ListPolygon and remove verts, but don't remove verts just after removed verts (i.e. skip them)
-        Point prev = this_path[0];
-        auto skip = [this, &result_list_poly, &this_path, &prev, &skipped_verts](unsigned int& poly_idx)
-        {
-            poly_idx++;
-            if (poly_idx >= size())
-            { // don't wrap around, the first point has already been added
-                return;
-            }
-            result_list_poly.emplace_back(this_path[poly_idx]);
-            prev = result_list_poly.back();
-            skipped_verts.emplace_back(result_list_poly, --result_list_poly.end());
-        };
-
-        for (unsigned int poly_idx = 1; poly_idx < size(); poly_idx++)
-        {
-            const Point& here = this_path[poly_idx];
-            const Point& next = this_path[(poly_idx + 1) % size()];
-            if (here == next)
-            { // disregard duplicate points without skipping the next point
-                continue;
-            }
-            if ( vSize2(here - prev) < min_length_2 && vSize2(next - here) < min_length_2 )
-            {
-                // don't add [here] to the result
-                // skip checking whether the next point has to be removed for now
-                skip(poly_idx);
-                continue;
-            }
-            const coord_t error2 = LinearAlg2D::getDist2FromLineSegment(prev, here, next, &here_is_beyond_line);
-            //Skip the line, if:
-            // - the line is too short and removing the line produces small enough error, or...
-            // - removing the line produces NO error, meaning that two line segments are exactly parallel.
-            if ((here_is_beyond_line == 0 && error2 < allowed_error_distance_squared) || error2 == 0)
-            {
-                // don't add [here] to the result
-                // skip checking whether the next point has to be removed for now
-                skip(poly_idx);
-            }
-            else
-            {
-                result_list_poly.emplace_back(here);
-                prev = result_list_poly.back();
-            }
-        }
-    }
-
-    { // stage II: keep removing skipped verts (and skip the next vert if it was a skipped vert)
-        auto skip = [&skipped_verts, &result_list_poly](unsigned int& skipped_vert_idx, const ListPolyIt skipped_vert, std::vector<ListPolyIt>& new_skipped_verts)
-        {
-            unsigned int next_skipped_vert_idx = skipped_vert_idx + 1;
-            if (next_skipped_vert_idx < skipped_verts.size() && skipped_vert.next() == skipped_verts[next_skipped_vert_idx])
-            {
-                skipped_vert_idx++;
-                new_skipped_verts.emplace_back(skipped_verts[next_skipped_vert_idx]);
-            }
-            result_list_poly.erase(skipped_vert.it);
-        };
-        while (!skipped_verts.empty() && result_list_poly.size() >= 3)
-        {
-            std::vector<ListPolyIt> new_skipped_verts;
-
-            for (unsigned int skipped_vert_idx = 0; skipped_vert_idx < skipped_verts.size(); skipped_vert_idx++)
-            {
-                ListPolyIt skipped_vert = skipped_verts[skipped_vert_idx];
-                const Point& here = skipped_vert.p();
-                const Point& prev = skipped_vert.prev().p();
-
-                const Point& next = skipped_vert.next().p();
-                if ( vSize2(here - prev) < min_length_2 && vSize2(next - here) < min_length_2 )
-                {
-                    // skip checking whether the next point has to be removed for now
-                    skip(skipped_vert_idx, skipped_vert, new_skipped_verts);
-                    continue;
-                }
-                int64_t error2 = LinearAlg2D::getDist2FromLineSegment(prev, here, next, &here_is_beyond_line);
-                if (here_is_beyond_line == 0 && error2 < allowed_error_distance_squared)
-                {
-                    // skip checking whether the next point has to be removed for now
-                    skip(skipped_vert_idx, skipped_vert, new_skipped_verts);
-                }
-                else
-                {
-                    // keep the point
-                }
-            }
-            skipped_verts = new_skipped_verts;
-        }
-    }
-
-    clear();
-    if (result_list_poly.size() < 3)
+    if (size() == 3)
     {
         return;
     }
-    ListPolyIt::convertListPolygonToPolygon(result_list_poly, *this);
+
+    ClipperLib::Path new_path;
+    Point previous = path->back();
+    Point previous_previous = path->at(path->size() - 2);
+    Point current = path->at(0);
+
+    /* When removing a vertex, we check the height of the triangle of the area
+     being removed from the original polygon by the simplification. However,
+     when consecutively removing multiple vertices the height of the previously
+     removed vertices w.r.t. the shortcut path changes.
+     In order to not recompute the new height value of previously removed
+     vertices we compute the height of a representative triangle, which covers
+     the same amount of area as the area being cut off. We use the Shoelace
+     formula to accumulate the area under the removed segments. This works by
+     computing the area in a 'fan' where each of the blades of the fan go from
+     the origin to one of the segments. While removing vertices the area in
+     this fan accumulates. By subtracting the area of the blade connected to
+     the short-cutting segment we obtain the total area of the cutoff region.
+     From this area we compute the height of the representative triangle using
+     the standard formula for a triangle area: A = .5*b*h
+     */
+    coord_t accumulated_area_removed = previous.X * current.Y - previous.Y * current.X; // Twice the Shoelace formula for area of polygon per line segment.
+
+    for (size_t point_idx = 0; point_idx < size(); point_idx++)
+    {
+        current = path->at(point_idx % size());
+
+        //Check if the accumulated area doesn't exceed the maximum.
+        Point next;
+        if (point_idx + 1 < size())
+        {
+            next = path->at(point_idx + 1);
+        }
+        else if (point_idx + 1 == size() && new_path.size() > 1)
+        { // don't spill over if the [next] vertex will then be equal to [previous]
+            next = new_path[0]; //Spill over to new polygon for checking removed area.
+        }
+        else
+        {
+            next = path->at((point_idx + 1) % size());
+        }
+        const coord_t removed_area_next = current.X * next.Y - current.Y * next.X; // Twice the Shoelace formula for area of polygon per line segment.
+        const coord_t negative_area_closing = next.X * previous.Y - next.Y * previous.X; // area between the origin and the short-cutting segment
+        accumulated_area_removed += removed_area_next;
+
+        const coord_t length2 = vSize2(current - previous);
+        if (length2 < 25)
+        {
+            // We're allowed to always delete segments of less than 5 micron.
+            continue;
+        }
+
+        const coord_t area_removed_so_far = accumulated_area_removed + negative_area_closing; // close the shortcut area polygon
+        const coord_t base_length_2 = vSize2(next - previous);
+
+        if (base_length_2 == 0) //Two line segments form a line back and forth with no area.
+        {
+            continue; //Remove the vertex.
+        }
+        //We want to check if the height of the triangle formed by previous, current and next vertices is less than allowed_error_distance_squared.
+        //1/2 L = A           [actual area is half of the computed shoelace value] // Shoelace formula is .5*(...) , but we simplify the computation and take out the .5
+        //A = 1/2 * b * h     [triangle area formula]
+        //L = b * h           [apply above two and take out the 1/2]
+        //h = L / b           [divide by b]
+        //h^2 = (L / b)^2     [square it]
+        //h^2 = L^2 / b^2     [factor the divisor]
+        const coord_t height_2 = area_removed_so_far * area_removed_so_far / base_length_2;
+        if ((height_2 <= 1 //Almost exactly colinear (barring rounding errors).
+            && LinearAlg2D::getDistFromLine(current, previous, next) <= 1)) // make sure that height_2 is not small because of cancellation of positive and negative areas
+        {
+            continue;
+        }
+
+        if (length2 < smallest_line_segment_squared
+            && height_2 <= allowed_error_distance_squared) // removing the vertex doesn't introduce too much error.)
+        {
+            const coord_t next_length2 = vSize2(current - next);
+            if (next_length2 > smallest_line_segment_squared)
+            {
+                // Special case; The next line is long. If we were to remove this, it could happen that we get quite noticeable artifacts.
+                // We should instead move this point to a location where both edges are kept and then remove the previous point that we wanted to keep.
+                // By taking the intersection of these two lines, we get a point that preserves the direction (so it makes the corner a bit more pointy).
+                // We just need to be sure that the intersection point does not introduce an artifact itself.
+                Point intersection_point;
+                bool has_intersection = LinearAlg2D::lineLineIntersection(previous_previous, previous, current, next, intersection_point);
+                if (!has_intersection
+                    || LinearAlg2D::getDist2FromLine(intersection_point, previous, current) > allowed_error_distance_squared
+                    || vSize2(intersection_point - previous) > smallest_line_segment_squared  // The intersection point is way too far from the 'previous'
+                    || vSize2(intersection_point - next) > smallest_line_segment_squared)     // and 'next' points, so it shouldn't replace 'current'
+                {
+                    // We can't find a better spot for it, but the size of the line is more than 5 micron.
+                    // So the only thing we can do here is leave it in...
+                }
+                else
+                {
+                    // New point seems like a valid one.
+                    current = intersection_point;
+                    // If there was a previous point added, remove it.
+                    if(!new_path.empty())
+                    {
+                        new_path.pop_back();
+                        previous = previous_previous;
+                    }
+                }
+            }
+            else
+            {
+                continue; //Remove the vertex.
+            }
+        }
+        //Don't remove the vertex.
+        accumulated_area_removed = removed_area_next; // so that in the next iteration it's the area between the origin, [previous] and [current]
+        previous_previous = previous;
+        previous = current; //Note that "previous" is only updated if we don't remove the vertex.
+        new_path.push_back(current);
+    }
+
+    *path = new_path;
 }
 
 void PolygonRef::applyMatrix(const PointMatrix& matrix)
@@ -539,6 +524,143 @@ void Polygons::removeEmptyHoles_processPolyTreeNode(const ClipperLib::PolyNode& 
     }
 }
 
+void Polygons::removeSmallAreas(const double min_area_size, const bool remove_holes)
+{
+    auto new_end = paths.end();
+    if(remove_holes)
+    {
+        for(auto it = paths.begin(); it < new_end; it++)
+        {
+            // All polygons smaller than target are removed by replacing them with a polygon from the back of the vector
+            if(fabs(INT2MM2(ClipperLib::Area(*it))) < min_area_size)
+            {
+                new_end--;
+                *it = std::move(*new_end);
+                it--; // wind back the iterator such that the polygon just swaped in is checked next
+            }
+        }
+    }
+    else
+    {
+        // For each polygon, computes the signed area, move small outlines at the end of the vector and keep references on small holes
+        std::vector<PolygonRef> small_holes;
+        for(auto it = paths.begin(); it < new_end; it++) {
+            double area = INT2MM2(ClipperLib::Area(*it));
+            if (fabs(area) < min_area_size)
+            {
+                if(area >= 0)
+                {
+                    new_end--;
+                    if(it < new_end) {
+                        std::swap(*new_end, *it);
+                        it--;
+                    }
+                    else
+                    { // Don't self-swap the last Path
+                        break;
+                    }
+                }
+                else
+                {
+                    small_holes.push_back(*it);
+                }
+            }
+        }
+
+        // Removes small holes that have their first point inside one of the removed outlines
+        // Iterating in reverse ensures that unprocessed small holes won't be moved
+        const auto removed_outlines_start = new_end;
+        for(auto hole_it = small_holes.rbegin(); hole_it < small_holes.rend(); hole_it++)
+        {
+            for(auto outline_it = removed_outlines_start; outline_it < paths.end() ; outline_it++)
+            {
+                if(PolygonRef(*outline_it).inside(*hole_it->begin())) {
+                    new_end--;
+                    **hole_it = std::move(*new_end);
+                    break;
+                }
+            }
+        }
+    }
+    paths.resize(new_end-paths.begin());
+}
+
+void Polygons::removeDegenerateVerts()
+{
+    _removeDegenerateVerts(false);
+}
+
+void Polygons::removeDegenerateVertsPolyline()
+{
+    _removeDegenerateVerts(true);
+}
+
+void Polygons::_removeDegenerateVerts(const bool for_polyline)
+{
+    Polygons& thiss = *this;
+    for(size_t poly_idx = 0; poly_idx < size(); poly_idx++)
+    {
+        PolygonRef poly = thiss[poly_idx];
+        Polygon result;
+
+        auto isDegenerate = [](const Point& last, const Point& now, const Point& next)
+        {
+            Point last_line = now - last;
+            Point next_line = next - now;
+            return dot(last_line, next_line) == -1 * vSize(last_line) * vSize(next_line);
+        };
+
+        //With polylines, skip the first and last vertex.
+        const size_t start_vertex = for_polyline ? 1 : 0;
+        const size_t end_vertex = for_polyline ? poly.size() - 1 : poly.size();
+        for(size_t i = 0; i < start_vertex; ++i)
+        {
+            result.add(poly[i]); //Add everything before the start vertex.
+        }
+
+        bool isChanged = false;
+        for(size_t idx = start_vertex; idx < end_vertex; idx++)
+        {
+            const Point& last = (result.size() == 0) ? poly.back() : result.back();
+            if(idx + 1 >= poly.size() && result.size() == 0)
+            {
+                break;
+            }
+            const Point& next = (idx + 1 >= poly.size()) ? result[0] : poly[idx + 1];
+            if(isDegenerate(last, poly[idx], next))
+            { // lines are in the opposite direction
+                // don't add vert to the result
+                isChanged = true;
+                while(result.size() > 1 && isDegenerate(result[result.size() - 2], result.back(), next))
+                {
+                    result.pop_back();
+                }
+            }
+            else
+            {
+                result.add(poly[idx]);
+            }
+        }
+
+        for(size_t i = end_vertex; i < poly.size(); ++i)
+        {
+            result.add(poly[i]); //Add everything after the end vertex.
+        }
+
+        if(isChanged)
+        {
+            if(for_polyline || result.size() > 2)
+            {
+                *poly = *result;
+            }
+            else
+            {
+                thiss.remove(poly_idx);
+                poly_idx--; // effectively the next iteration has the same poly_idx (referring to a new poly which is not yet processed)
+            }
+        }
+    }
+}
 
 Polygons Polygons::toPolygons(ClipperLib::PolyTree& poly_tree)
 {
@@ -561,7 +683,7 @@ void Polygons::addPolyTreeNodeRecursive(const ClipperLib::PolyNode& node)
 bool ConstPolygonRef::smooth_corner_complex(const Point p1, ListPolyIt& p0_it, ListPolyIt& p2_it, const int64_t shortcut_length)
 {
     // walk away from the corner until the shortcut > shortcut_length or it would smooth a piece inward
-    // - walk in both directions untill shortcut > shortcut_length 
+    // - walk in both directions untill shortcut > shortcut_length
     // - stop walking in one direction if it would otherwise cut off a corner in that direction
     // - same in the other direction
     // - stop if both are cut off
@@ -682,7 +804,7 @@ bool ConstPolygonRef::smooth_corner_complex(const Point p1, ListPolyIt& p0_it, L
         if (success)
         {
 #ifdef ASSERT_INSANE_OUTPUT
-            assert(vSize(new_p0) < 400000);
+            assert(new_p0.X < 400000 && new_p0.Y < 400000);
 #endif // #ifdef ASSERT_INSANE_OUTPUT
             p0_it = ListPolyIt::insertPointNonDuplicate(p0_2_it, p0_it, new_p0);
         }
@@ -711,7 +833,7 @@ bool ConstPolygonRef::smooth_corner_complex(const Point p1, ListPolyIt& p0_it, L
         if (success)
         {
 #ifdef ASSERT_INSANE_OUTPUT
-            assert(vSize(new_p2) < 400000);
+            assert(new_p2.X < 400000 && new_p2.Y < 400000);
 #endif // #ifdef ASSERT_INSANE_OUTPUT
             p2_it = ListPolyIt::insertPointNonDuplicate(p2_it, p2_2_it, new_p2);
         }
@@ -832,8 +954,8 @@ void ConstPolygonRef::smooth_corner_simple(const Point p0, const Point p1, const
             Point a = p1 + normal(v10, a1_size);
             Point b = p1 + normal(v12, a1_size);
 #ifdef ASSERT_INSANE_OUTPUT
-            assert(vSize(a) < 400000);
-            assert(vSize(b) < 400000);
+            assert(vSize(a) < 4000000);
+            assert(vSize(b) < 4000000);
 #endif // #ifdef ASSERT_INSANE_OUTPUT
             ListPolyIt::insertPointNonDuplicate(p0_it, p1_it, a);
             ListPolyIt::insertPointNonDuplicate(p1_it, p2_it, b);
@@ -857,7 +979,7 @@ void ConstPolygonRef::smooth_corner_simple(const Point p0, const Point p1, const
             if (success)
             { // if not success then assume a is negligibly close to 0, but rounding errors caused a problem
 #ifdef ASSERT_INSANE_OUTPUT
-                assert(vSize(a) < 400000);
+                assert(vSize(a) < 4000000);
 #endif // #ifdef ASSERT_INSANE_OUTPUT
                 ListPolyIt::insertPointNonDuplicate(p0_it, p1_it, a);
             }
@@ -877,7 +999,7 @@ void ConstPolygonRef::smooth_corner_simple(const Point p0, const Point p1, const
             if (success)
             { // if not success then assume b is negligibly close to 2, but rounding errors caused a problem
 #ifdef ASSERT_INSANE_OUTPUT
-                assert(vSize(b) < 400000);
+                assert(vSize(b) < 4000000);
 #endif // #ifdef ASSERT_INSANE_OUTPUT
                 ListPolyIt::insertPointNonDuplicate(p1_it, p2_it, b);
             }
@@ -1196,6 +1318,11 @@ void Polygons::splitIntoParts_processPolyTreeNode(ClipperLib::PolyNode* node, st
     }
 }
 
+Polygons Polygons::tubeShape(const coord_t inner_offset, const coord_t outer_offset) const
+{
+    return this->offset(outer_offset).difference(this->offset(-inner_offset));
+}
+
 unsigned int PartsView::getPartContaining(unsigned int poly_idx, unsigned int* boundary_poly_idx) const
 {
     const PartsView& partsView = *this;
@@ -1204,8 +1331,8 @@ unsigned int PartsView::getPartContaining(unsigned int poly_idx, unsigned int* b
         const std::vector<unsigned int>& partView = partsView[part_idx_now];
         if (partView.size() == 0) { continue; }
         std::vector<unsigned int>::const_iterator result = std::find(partView.begin(), partView.end(), poly_idx);
-        if (result != partView.end()) 
-        { 
+        if (result != partView.end())
+        {
             if (boundary_poly_idx) { *boundary_poly_idx = partView[0]; }
             return part_idx_now;
         }
@@ -1251,7 +1378,7 @@ PartsView Polygons::splitIntoPartsView(bool unionAll)
         clipper.Execute(ClipperLib::ctUnion, resultPolyTree);
 
     splitIntoPartsView_processPolyTreeNode(partsView, reordered, &resultPolyTree);
-    
+
     (*this) = reordered;
     return partsView;
 }

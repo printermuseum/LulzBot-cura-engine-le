@@ -1,4 +1,4 @@
-//Copyright (c) 2017 Ultimaker B.V.
+//Copyright (c) 2021 Ultimaker B.V.
 //CuraEngine is released under the terms of the AGPLv3 or higher.
 
 #ifndef TREESUPPORT_H
@@ -7,10 +7,13 @@
 #include <forward_list>
 #include <unordered_set>
 
-#include "sliceDataStorage.h"
+#include "TreeModelVolumes.h" //Caching collision and avoidance regions.
 
 namespace cura
 {
+
+class SliceDataStorage;
+class SliceMeshStorage;
 
 /*!
  * \brief Generates a tree structure to support your models.
@@ -70,7 +73,7 @@ public:
         /*!
          * \brief The number of layers to go to the top of this branch.
          */
-        mutable size_t distance_to_top;
+        size_t distance_to_top;
 
         /*!
          * \brief The position of this node on the layer.
@@ -83,7 +86,7 @@ public:
          * This determines in which direction we should reduce the width of the
          * branch.
          */
-        mutable bool skin_direction;
+        bool skin_direction;
 
         /*!
          * \brief The number of support roof layers below this one.
@@ -93,7 +96,7 @@ public:
          * per-mesh setting. This is stored in this variable in order to track
          * how far we need to extend that support roof downwards.
          */
-        mutable int support_roof_layers_below;
+        int support_roof_layers_below;
 
         /*!
          * \brief Whether to try to go towards the build plate.
@@ -102,7 +105,7 @@ public:
          * towards the model. If it is not inside the collision areas, it must
          * go towards the build plate to prevent a scar on the surface.
          */
-        mutable bool to_buildplate;
+        bool to_buildplate;
 
         /*!
          * \brief The originating node for this one, one layer higher.
@@ -120,7 +123,7 @@ public:
         * can't be on the model and the path to the buildplate isn't clear),
         * the entire branch needs to be known.
         */
-        mutable std::forward_list<Node*> merged_neighbours;
+        std::forward_list<Node*> merged_neighbours;
 
         bool operator==(const Node& other) const
         {
@@ -130,28 +133,12 @@ public:
 
 private:
     /*!
-     * \brief The border of the printer where we may not put tree branches.
+     * \brief Generator for model collision, avoidance and internal guide volumes
      *
-     * Lest they produce g-code that goes outside the build volume.
+     * Lazily computes volumes as needed.
+     *  \warning This class is NOT currently thread-safe and should not be accessed in OpenMP blocks
      */
-    Polygons machine_volume_border;
-
-    /*!
-     * \brief Creates the areas that have to be avoided by the tree's branches.
-     *
-     * The result is a vector of 3D volumes that have to be avoided, where each
-     * volume consists of a number of layers where the branch would collide with
-     * the model.
-     * There will be a volume for each sample of branch radius. The radii of the
-     * branches are unknown at this point (there will be several radii at any
-     * given layer too), so a collision area is generated for every possible
-     * radius.
-     *
-     * \param storage The settings storage to get settings from.
-     * \param model_collision[out] A vector to fill with the output collision
-     * areas.
-     */
-    void collisionAreas(const SliceDataStorage& storage, std::vector<std::vector<Polygons>>& model_collision);
+    TreeModelVolumes volumes_;
 
     /*!
      * \brief Draws circles around each node of the tree into the final support.
@@ -162,10 +149,8 @@ private:
      * \param storage[in, out] The settings storage to get settings from and to
      * save the resulting support polygons to.
      * \param contact_nodes The nodes to draw as support.
-     * \param model_collision The model infill with the X/Y distance already
-     * subtracted.
      */
-    void drawCircles(SliceDataStorage& storage, const std::vector<std::unordered_set<Node*>>& contact_nodes, const std::vector<std::vector<Polygons>>& model_collision);
+    void drawCircles(SliceDataStorage& storage, const std::vector<std::vector<Node*>>& contact_nodes);
 
     /*!
      * \brief Drops down the nodes of the tree support towards the build plate.
@@ -178,17 +163,8 @@ private:
      * \param contact_nodes[in, out] The nodes in the space that need to be
      * dropped down. The nodes are dropped to lower layers inside the same
      * vector of layers.
-     * \param model_collision For each sample of radius, a list of layers with
-     * the polygons of the collision areas of the model. Any node in there will
-     * collide with the model.
-     * \param model_avoidance For each sample of radius, a list of layers with
-     * the polygons that must be avoided if the branches wish to go towards the
-     * build plate.
-     * \param model_internal_guide For each sample of radius, a list of layers
-     * with the polygons that must be avoided if the branches wish to go towards
-     * the model.
      */
-    void dropNodes(std::vector<std::unordered_set<Node*>>& contact_nodes, const std::vector<std::vector<Polygons>>& model_collision, const std::vector<std::vector<Polygons>>& model_avoidance, const std::vector<std::vector<Polygons>>& model_internal_guide);
+    void dropNodes(std::vector<std::vector<Node*>>& contact_nodes);
 
     /*!
      * \brief Creates points where support contacts the model.
@@ -203,38 +179,14 @@ private:
      * \return For each layer, a list of points where the tree should connect
      * with the model.
      */
-    void generateContactPoints(const SliceMeshStorage& mesh, std::vector<std::unordered_set<Node*>>& contact_nodes, const std::vector<Polygons>& collision_areas);
+    void generateContactPoints(const SliceMeshStorage& mesh, std::vector<std::vector<Node*>>& contact_nodes);
 
     /*!
      * \brief Add a node to the next layer.
      *
      * If a node is already at that position in the layer, the nodes are merged.
      */
-    void insertDroppedNode(std::unordered_set<Node*>& nodes_layer, Node* node);
-
-    /*!
-     * \brief Creates the areas that have to be avoided by the tree's branches
-     * in order to reach the build plate.
-     *
-     * The result is a vector of 3D volumes that have to be avoided, where each
-     * volume consists of a number of layers where the branch would collide with
-     * the model.
-     * There will be a volume for each sample of branch radius. The radii of the
-     * branches are unknown at this point (there will be several radii at any
-     * given layer too), so a collision area is generated for every possible
-     * radius.
-     *
-     * The input collision areas are inset by the maximum move distance and
-     * propagated upwards. This generates volumes so that the branches can
-     * predict in time when they need to be moving away in order to avoid
-     * hitting the model.
-     * \param storage The settings storage to get settings from.
-     * \param model_collision The collision areas that may not be hit by the
-     * model.
-     * \param model_avoidance[out] A vector to fill with the output avoidance
-     * areas.
-     */
-    void propagateCollisionAreas(const SliceDataStorage& storage, const std::vector<std::vector<Polygons>>& model_collision, std::vector<std::vector<Polygons>>& model_avoidance);
+    void insertDroppedNode(std::vector<Node*>& nodes_layer, Node* node);
 };
 
 }
@@ -251,4 +203,3 @@ namespace std
 }
 
 #endif /* TREESUPPORT_H */
-

@@ -1,19 +1,22 @@
-/** Copyright (C) 2015 Ultimaker - Released under terms of the AGPLv3 License */
-#include "polygonUtils.h"
+//Copyright (c) 2021 Ultimaker B.V.
+//CuraEngine is released under the terms of the AGPLv3 or higher.
 
 #include <list>
 #include <sstream>
 #include <unordered_set>
 
 #include "linearAlg2D.h"
+#include "polygonUtils.h"
 #include "SparsePointGridInclusive.h"
+#include "../utils/logoutput.h"
+#include "../infill.h"
 
 #ifdef DEBUG
 #include "AABB.h"
 #include "SVG.h"
 #endif
 
-namespace cura 
+namespace cura
 {
 
 const std::function<int(Point)> PolygonUtils::no_penalty_function = [](Point){ return 0; };
@@ -81,6 +84,84 @@ void PolygonUtils::spreadDots(PolygonsPointIndex start, PolygonsPointIndex end, 
     assert(result.size() == n_dots && "we didn't generate as many wipe locations as we asked for.");
 }
 
+std::vector<Point> PolygonUtils::spreadDotsArea(const Polygons& polygons, coord_t grid_size)
+{
+    Infill infill_gen(EFillMethod::LINES, false, false, polygons, 0, 0, grid_size, 0, 1, 0, 0, 0, 0, 0);
+    Polygons result_polygons;
+    Polygons result_lines;
+    infill_gen.generate(result_polygons, result_lines);
+    std::vector<Point> result;
+    for (PolygonRef line : result_lines)
+    {
+        assert(line.size() == 2);
+        Point a = line[0];
+        Point b = line[1];
+        assert(a.X == b.X);
+        if (a.Y > b.Y)
+        {
+            std::swap(a, b);
+        }
+        for (coord_t y = a.Y - (a.Y % grid_size) - grid_size; y < b.Y; y += grid_size)
+        {
+            if (y < a.Y) continue;
+            result.emplace_back(a.X, y);
+        }
+    }
+    return result;
+}
+
+bool PolygonUtils::lineSegmentPolygonsIntersection(const Point& a, const Point& b, const Polygons& current_outlines, const LocToLineGrid& outline_locator, Point& result, const coord_t within_max_dist)
+{
+    const coord_t within_max_dist2 = within_max_dist * within_max_dist;
+
+    Point coll;
+    coord_t closest_dist2 = within_max_dist2;
+
+    const auto processOnIntersect =
+        [&result, &closest_dist2, &a, &b, &coll](const Point& p_start, const Point& p_end)
+    {
+        if
+        (
+            LinearAlg2D::lineLineIntersection(a, b, p_start, p_end, coll) &&
+            LinearAlg2D::pointIsProjectedBeyondLine(coll, p_start, p_end) == 0 &&
+            LinearAlg2D::pointIsProjectedBeyondLine(coll, a, b) == 0
+        )
+        {
+            const coord_t dist2 = vSize2(b - coll);
+            if (dist2 < closest_dist2)
+            {
+                closest_dist2 = dist2;
+                result = coll;
+            }
+        }
+    };
+
+    const auto nearby = outline_locator.getNearby(b, within_max_dist);
+    if (! nearby.empty())
+    {
+        for (const auto& pp_idx : nearby)
+        {
+            processOnIntersect(pp_idx.p(), pp_idx.next().p());
+        }
+        if (closest_dist2 < within_max_dist2)
+        {
+            return true;
+        }
+    }
+
+    for (const auto& poly : current_outlines)
+    {
+        const size_t poly_size = poly.size();
+        for (size_t i_segment_start = 0; i_segment_start < poly_size; ++i_segment_start)
+        {
+            const size_t i_segment_end = (i_segment_start + 1) % poly_size;
+            processOnIntersect(poly[i_segment_start], poly[i_segment_end]);
+        }
+    }
+
+    return closest_dist2 < within_max_dist2;
+}
+
 Point PolygonUtils::getVertexInwardNormal(ConstPolygonRef poly, unsigned int point_idx)
 {
     Point p1 = poly[point_idx];
@@ -119,7 +200,6 @@ Point PolygonUtils::getVertexInwardNormal(ConstPolygonRef poly, unsigned int poi
     return n;
 }
 
-
 Point PolygonUtils::getBoundaryPointWithOffset(ConstPolygonRef poly, unsigned int point_idx, int64_t offset)
 {
     return poly[point_idx] + normal(getVertexInwardNormal(poly, point_idx), -offset);
@@ -143,7 +223,6 @@ Point PolygonUtils::moveInsideDiagonally(ClosestPolygonPoint point_on_boundary, 
         return point_on_boundary.location + normal(getVertexInwardNormal(poly, (point_on_boundary.point_idx + 1) % poly.size()), inset);
     }
 }
-
 
 unsigned int PolygonUtils::moveOutside(const Polygons& polygons, Point& from, int distance, int64_t maxDist2)
 {
@@ -214,7 +293,6 @@ ClosestPolygonPoint PolygonUtils::_moveInside2(const ClosestPolygonPoint& closes
     }
 }
 
-
 /*
  * Implementation assumes moving inside, but moving outside should just as well be possible.
  */
@@ -231,43 +309,46 @@ unsigned int PolygonUtils::moveInside(const Polygons& polygons, Point& from, int
             continue;
         Point p0 = poly[poly.size()-2];
         Point p1 = poly.back();
+        // because we compare with vSize2 here (no division by zero), we also need to compare by vSize2 inside the loop
+        // to avoid integer rounding edge cases
         bool projected_p_beyond_prev_segment = dot(p1 - p0, from - p0) >= vSize2(p1 - p0);
         for(const Point& p2 : poly)
-        {   
-            // X = A + Normal( B - A ) * ((( B - A ) dot ( P - A )) / VSize( A - B ));
+        {
+            // X = A + Normal(B-A) * (((B-A) dot (P-A)) / VSize(B-A));
+            //   = A +       (B-A) *  ((B-A) dot (P-A)) / VSize2(B-A);
             // X = P projected on AB
             const Point& a = p1;
             const Point& b = p2;
             const Point& p = from;
             Point ab = b - a;
             Point ap = p - a;
-            int64_t ab_length = vSize(ab);
-            if(ab_length <= 0) //A = B, i.e. the input polygon had two adjacent points on top of each other.
+            int64_t ab_length2 = vSize2(ab);
+            if(ab_length2 <= 0) //A = B, i.e. the input polygon had two adjacent points on top of each other.
             {
                 p1 = p2; //Skip only one of the points.
                 continue;
             }
-            int64_t ax_length = dot(ab, ap) / ab_length;
-            if (ax_length <= 0) // x is projected to before ab
+            int64_t dot_prod = dot(ab, ap);
+            if (dot_prod <= 0) // x is projected to before ab
             {
                 if (projected_p_beyond_prev_segment)
                 { //  case which looks like:   > .
                     projected_p_beyond_prev_segment = false;
                     Point& x = p1;
-                    
+
                     int64_t dist2 = vSize2(x - p);
                     if (dist2 < bestDist2)
                     {
                         bestDist2 = dist2;
                         bestPoly = poly_idx;
                         if (distance == 0) { ret = x; }
-                        else 
-                        { 
+                        else
+                        {
                             Point inward_dir = turn90CCW(normal(ab, MM2INT(10.0)) + normal(p1 - p0, MM2INT(10.0))); // inward direction irrespective of sign of [distance]
-                            // MM2INT(10.0) to retain precision for the eventual normalization 
+                            // MM2INT(10.0) to retain precision for the eventual normalization
                             ret = x + normal(inward_dir, distance);
                             is_already_on_correct_side_of_boundary = dot(inward_dir, p - x) * distance >= 0;
-                        } 
+                        }
                     }
                 }
                 else
@@ -278,17 +359,17 @@ unsigned int PolygonUtils::moveInside(const Polygons& polygons, Point& from, int
                     continue;
                 }
             }
-            else if (ax_length >= ab_length) // x is projected to beyond ab
+            else if (dot_prod >= ab_length2) // x is projected to beyond ab
             {
                 projected_p_beyond_prev_segment = true;
                 p0 = p1;
                 p1 = p2;
                 continue;
             }
-            else 
+            else
             { // x is projected to a point properly on the line segment (not onto a vertex). The case which looks like | .
                 projected_p_beyond_prev_segment = false;
-                Point x = a + ab * ax_length / ab_length;
+                Point x = a + ab * dot_prod / ab_length2;
 
                 int64_t dist2 = vSize2(p - x);
                 if (dist2 < bestDist2)
@@ -296,16 +377,14 @@ unsigned int PolygonUtils::moveInside(const Polygons& polygons, Point& from, int
                     bestDist2 = dist2;
                     bestPoly = poly_idx;
                     if (distance == 0) { ret = x; }
-                    else 
-                    { 
+                    else
+                    {
                         Point inward_dir = turn90CCW(normal(ab, distance)); // inward or outward depending on the sign of [distance]
-                        ret = x + inward_dir; 
+                        ret = x + inward_dir;
                         is_already_on_correct_side_of_boundary = dot(inward_dir, p - x) >= 0;
                     }
                 }
             }
-            
-            
             p0 = p1;
             p1 = p2;
         }
@@ -315,8 +394,8 @@ unsigned int PolygonUtils::moveInside(const Polygons& polygons, Point& from, int
         if (bestDist2 < distance * distance)
         {
             from = ret;
-        } 
-        else 
+        }
+        else
         {
 //            from = from; // original point stays unaltered. It is already inside by enough distance
         }
@@ -350,24 +429,27 @@ unsigned int PolygonUtils::moveInside(const ConstPolygonRef polygon, Point& from
     }
     Point p0 = polygon[polygon.size() - 2];
     Point p1 = polygon.back();
+    // because we compare with vSize2 here (no division by zero), we also need to compare by vSize2 inside the loop
+    // to avoid integer rounding edge cases
     bool projected_p_beyond_prev_segment = dot(p1 - p0, from - p0) >= vSize2(p1 - p0);
     for(const Point& p2 : polygon)
     {
-        // X = A + Normal( B - A ) * ((( B - A ) dot ( P - A )) / VSize( A - B ));
+        // X = A + Normal(B-A) * (((B-A) dot (P-A)) / VSize(B-A));
+        //   = A +       (B-A) *  ((B-A) dot (P-A)) / VSize2(B-A);
         // X = P projected on AB
         const Point& a = p1;
         const Point& b = p2;
         const Point& p = from;
         Point ab = b - a;
         Point ap = p - a;
-        int64_t ab_length = vSize(ab);
-        if(ab_length <= 0) //A = B, i.e. the input polygon had two adjacent points on top of each other.
+        int64_t ab_length2 = vSize2(ab);
+        if(ab_length2 <= 0) //A = B, i.e. the input polygon had two adjacent points on top of each other.
         {
             p1 = p2; //Skip only one of the points.
             continue;
         }
-        int64_t ax_length = dot(ab, ap) / ab_length;
-        if (ax_length <= 0) // x is projected to before ab
+        int64_t dot_prod = dot(ab, ap);
+        if (dot_prod <= 0) // x is projected to before ab
         {
             if (projected_p_beyond_prev_segment)
             { //  case which looks like:   > .
@@ -399,7 +481,7 @@ unsigned int PolygonUtils::moveInside(const ConstPolygonRef polygon, Point& from
                 continue;
             }
         }
-        else if (ax_length >= ab_length) // x is projected to beyond ab
+        else if (dot_prod >= ab_length2) // x is projected to beyond ab
         {
             projected_p_beyond_prev_segment = true;
             p0 = p1;
@@ -409,7 +491,7 @@ unsigned int PolygonUtils::moveInside(const ConstPolygonRef polygon, Point& from
         else
         { // x is projected to a point properly on the line segment (not onto a vertex). The case which looks like | .
             projected_p_beyond_prev_segment = false;
-            Point x = a + ab * ax_length / ab_length;
+            Point x = a + ab * dot_prod / ab_length2;
 
             int64_t dist2 = vSize2(p - x);
             if (dist2 < bestDist2)
@@ -488,10 +570,10 @@ Point PolygonUtils::moveInside(const ClosestPolygonPoint& cpp, const int distanc
     {
         return getBoundaryPointWithOffset(poly, p2_idx, -distance);
     }
-    else 
+    else
     {
         const Point& x = on_boundary; // on_boundary is already projected on p1-p2
-        
+
         Point inward_dir = turn90CCW(normal(p2 - p1, distance));
         return x + inward_dir;
     }
@@ -705,15 +787,15 @@ void PolygonUtils::walkToNearestSmallestConnection(ClosestPolygonPoint& poly1_re
     {
         return;
     }
-    
-    int equilibirum_limit = 100; // hard coded value
+
+    int equilibirum_limit = MM2INT(0.1); // hard coded value
     for (int loop_counter = 0; loop_counter < equilibirum_limit; loop_counter++)
     {
         unsigned int pos1_before = poly1_result.point_idx;
         poly1_result = findNearestClosest(poly2_result.location, poly1, poly1_result.point_idx);
         unsigned int pos2_before = poly2_result.point_idx;
         poly2_result = findNearestClosest(poly1_result.location, poly2, poly2_result.point_idx);
-       
+
         if (poly1_result.point_idx == pos1_before && poly2_result.point_idx == pos2_before)
         {
             break;
@@ -722,7 +804,7 @@ void PolygonUtils::walkToNearestSmallestConnection(ClosestPolygonPoint& poly1_re
 
     // check surrounding verts in order to prevent local optima like the following:
     //o      o
-    // \.....| 
+    // \.....|
     //  \_.-'|
     //   \---|
     //    \-'|
@@ -796,7 +878,7 @@ ClosestPolygonPoint PolygonUtils::findNearestClosest(Point from, ConstPolygonRef
             closestDist = dist;
             bestPos = (direction > 0) ? p1_idx : p2_idx;
         }
-        else 
+        else
         {
             return ClosestPolygonPoint(best, bestPos, polygon);
         }
@@ -808,7 +890,7 @@ ClosestPolygonPoint PolygonUtils::findNearestClosest(Point from, ConstPolygonRef
 ClosestPolygonPoint PolygonUtils::findClosest(Point from, const Polygons& polygons, const std::function<int(Point)>& penalty_function)
 {
     ClosestPolygonPoint none;
-    
+
     if (polygons.size() == 0)
     {
         return none;
@@ -830,7 +912,7 @@ ClosestPolygonPoint PolygonUtils::findClosest(Point from, const Polygons& polygo
     ClosestPolygonPoint best((*any_polygon)[0], 0, *any_polygon, any_poly_idx);
 
     int64_t closestDist2_score = vSize2(from - best.location) + penalty_function(best.location);
-    
+
     for (unsigned int ply = 0; ply < polygons.size(); ply++)
     {
         ConstPolygonRef poly = polygons[ply];
@@ -921,7 +1003,6 @@ unsigned int PolygonUtils::findNearestVert(const Point from, ConstPolygonRef pol
     return closest_vert_idx;
 }
 
-
 LocToLineGrid* PolygonUtils::createLocToLineGrid(const Polygons& polygons, int square_size)
 {
     unsigned int n_points = 0;
@@ -945,9 +1026,9 @@ LocToLineGrid* PolygonUtils::createLocToLineGrid(const Polygons& polygons, int s
 }
 
 /*
- * The current implemetnation can check the same line segment multiple times, 
+ * The current implemetnation can check the same line segment multiple times,
  * since the same line segment can occur in multiple cells if it it longer than the cell size of the SparsePointGridInclusive.
- * 
+ *
  * We could skip the duplication by keeping a vector of vectors of bools.
  *
  */
@@ -984,11 +1065,9 @@ std::optional<ClosestPolygonPoint> PolygonUtils::findClose(
     }
     else
     {
-        bool bs_arg = true; // doesn't mean anything. Just to make clear we call the variable arguments of the constructor.
-        return std::optional<ClosestPolygonPoint>(bs_arg, best, best_point_poly_idx.point_idx, polygons[best_point_poly_idx.poly_idx], best_point_poly_idx.poly_idx);
+        return std::optional<ClosestPolygonPoint>(std::in_place, best, best_point_poly_idx.point_idx, polygons[best_point_poly_idx.poly_idx], best_point_poly_idx.poly_idx);
     }
 }
-
 
 std::vector<std::pair<ClosestPolygonPoint, ClosestPolygonPoint>> PolygonUtils::findClose(
     ConstPolygonRef from, const Polygons& destination,
@@ -1026,16 +1105,12 @@ std::vector<std::pair<ClosestPolygonPoint, ClosestPolygonPoint>> PolygonUtils::f
     return ret;
 }
 
-
-
-
-
 bool PolygonUtils::getNextPointWithDistance(Point from, int64_t dist, ConstPolygonRef poly, int start_idx, int poly_start_idx, GivenDistPoint& result)
 {
-    
+
     Point prev_poly_point = poly[(start_idx + poly_start_idx) % poly.size()];
-    
-    for (unsigned int prev_idx = start_idx; prev_idx < poly.size(); prev_idx++) 
+
+    for (unsigned int prev_idx = start_idx; prev_idx < poly.size(); prev_idx++)
     {
         int next_idx = (prev_idx + 1 + poly_start_idx) % poly.size(); // last checked segment is between last point in poly and poly[0]...
         const Point& next_poly_point = poly[next_idx];
@@ -1048,20 +1123,20 @@ bool PolygonUtils::getNextPointWithDistance(Point from, int64_t dist, ConstPolyg
              *                 | / dist
              *                 |/
              *                f.
-             * 
+             *
              * f=from
              * p=prev_poly_point
              * n=next_poly_point
              * x= f projected on pn
              * r=result point at distance [dist] from f
              */
-            
+
             Point pn = next_poly_point - prev_poly_point;
-            
+
             if (shorterThen(pn, 100)) // when precision is limited
             {
                 Point middle = (next_poly_point + prev_poly_point) / 2;
-                int64_t dist_to_middle = vSize(from - middle);
+                coord_t dist_to_middle = vSize(from - middle);
                 if (dist_to_middle - dist < 100 && dist_to_middle - dist > -100)
                 {
                     result.location = middle;
@@ -1073,29 +1148,29 @@ bool PolygonUtils::getNextPointWithDistance(Point from, int64_t dist, ConstPolyg
                     continue;
                 }
             }
-            
+
             Point pf = from - prev_poly_point;
             Point px = dot(pf, pn) / vSize(pn) * pn / vSize(pn);
             Point xf = pf - px;
-            
+
             if (!shorterThen(xf, dist)) // line lies wholly further than pn
             {
                 prev_poly_point = next_poly_point;
                 continue;
-                
+
             }
-            
+
             int64_t xr_dist = std::sqrt(dist*dist - vSize2(xf)); // inverse Pythagoras
-            
+
             if (vSize(pn - px) - xr_dist < 1) // r lies beyond n
             {
                 prev_poly_point = next_poly_point;
                 continue;
             }
-            
+
             Point xr = xr_dist * pn / vSize(pn);
             Point pr = px + xr;
-            
+
             result.location = prev_poly_point + pr;
             result.pos = prev_idx;
             return true;
@@ -1105,6 +1180,27 @@ bool PolygonUtils::getNextPointWithDistance(Point from, int64_t dist, ConstPolyg
     return false;
 }
 
+ClosestPolygonPoint PolygonUtils::walk(const ClosestPolygonPoint& from, coord_t distance)
+{
+    ConstPolygonRef poly = *from.poly;
+    Point last_vertex = from.p();
+    Point next_vertex;
+    size_t last_point_idx = from.point_idx;
+    for (size_t point_idx = from.point_idx + 1; ; point_idx++)
+    {
+        if (point_idx == poly.size())
+        {
+            point_idx = 0;
+        }
+        next_vertex = poly[point_idx];
+        distance -= vSize(last_vertex - next_vertex);
+        if (distance <= 0) break;
+        last_vertex = next_vertex;
+        last_point_idx = point_idx;
+    }
+    Point result = next_vertex + normal(last_vertex - next_vertex, -distance);
+    return ClosestPolygonPoint(result, last_point_idx, poly, from.poly_idx);
+}
 
 std::optional<ClosestPolygonPoint> PolygonUtils::getNextParallelIntersection(const ClosestPolygonPoint& start, const Point& line_to, const coord_t dist, const bool forward)
 {
@@ -1143,7 +1239,7 @@ std::optional<ClosestPolygonPoint> PolygonUtils::getNextParallelIntersection(con
             const Point segment_vector = next_vert - prev_vert;
             const coord_t segment_length = vSize(segment_vector);
             const coord_t projected_segment_length = std::abs(projected - prev_projected);
-            const char sign = (projected > 0) ? 1 : -1;
+            const int16_t sign = (projected > 0) ? 1 : -1;
             const coord_t projected_inter_segment_length = dist - sign * prev_projected; // add the prev_projected to dist if it is projected to the other side of the input line than where the intersection occurs.
             const coord_t inter_segment_length = segment_length * projected_inter_segment_length / projected_segment_length;
             const Point intersection = prev_vert + normal(next_vert - prev_vert, inter_segment_length);
@@ -1240,7 +1336,7 @@ bool PolygonUtils::polygonCollidesWithLineSegment(const Polygons& polys, const P
             return true;
         }
     }
-    
+
     return false;
 }
 
@@ -1305,6 +1401,44 @@ void PolygonUtils::findAdjacentPolygons(std::vector<unsigned>& adjacent_poly_ind
             adjacent_poly_indices.push_back(poly_idx);
         }
     }
+}
+
+double PolygonUtils::relativeHammingDistance(const Polygons& poly_a, const Polygons& poly_b)
+{
+    const double area_a = std::abs(poly_a.area());
+    const double area_b = std::abs(poly_b.area());
+    const double total_area = area_a + area_b;
+
+    //If the total area is 0.0, we'd get a division by zero. Instead, only return 0.0 if they are exactly equal.
+    constexpr bool borders_allowed = true;
+    if(total_area == 0.0)
+    {
+        for(const ConstPolygonRef& polygon_a : poly_a)
+        {
+            for(Point point : polygon_a)
+            {
+                if(!poly_b.inside(point, borders_allowed))
+                {
+                    return 1.0;
+                }
+            }
+        }
+        for(const ConstPolygonRef& polygon_b : poly_b)
+        {
+            for(Point point : polygon_b)
+            {
+                if(!poly_a.inside(point, borders_allowed))
+                {
+                    return 1.0;
+                }
+            }
+        }
+        return 0.0; //All points are inside the other polygon, regardless of where the vertices are along the edges.
+    }
+
+    const Polygons symmetric_difference = poly_a.xorPolygons(poly_b);
+    const double hamming_distance = symmetric_difference.area();
+    return hamming_distance / total_area;
 }
 
 }//namespace cura

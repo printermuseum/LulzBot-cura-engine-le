@@ -7,15 +7,15 @@
 #include <vector>
 
 #include "../GCodePathConfig.h"
-#include "../settings/types/LayerIndex.h"
-#include "../utils/IntPoint.h" // coord_t
+#include "../utils/Coord_t.h"
 
 namespace cura
 {
 
-class SliceDataStorage; // forward decl for SliceDataStorage
-class SliceMeshStorage; // forward decl for SliceDataStorage
-class ExtruderTrain; // forward decl for SliceDataStorage
+class ExtruderTrain;
+struct LayerIndex;
+class SliceDataStorage;
+class SliceMeshStorage;
 
 /*!
  * A class to represent all configurations for all features types of printed lines in a meshgroup.
@@ -77,6 +77,6 @@ private:
     void handleInitialLayerSpeedup(const SliceDataStorage& storage, const LayerIndex& layer_nr, const size_t initial_speedup_layer_count);
 };
 
-}; // namespace cura
+} // namespace cura
 
 #endif // SETTINGS_PATH_CONFIGS_H

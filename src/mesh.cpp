@@ -2,6 +2,7 @@
 //CuraEngine is released under the terms of the AGPLv3 or higher.
 
 #include "mesh.h"
+#include "utils/floatpoint.h"
 #include "utils/logoutput.h"
 
 namespace cura
@@ -90,6 +91,16 @@ void Mesh::expandXY(int64_t offset)
     {
         aabb.expandXY(offset);
     }
+}
+
+void Mesh::transform(const FMatrix4x3& transformation)
+{
+    for(MeshVertex& v : vertices)
+    {
+        v.p = transformation.apply(v.p);
+    }
+    aabb.min = transformation.apply(aabb.min);
+    aabb.max = transformation.apply(aabb.max);
 }
 
 

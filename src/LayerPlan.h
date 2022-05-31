@@ -1,34 +1,31 @@
-//Copyright (c) 2018 Ultimaker B.V.
+//Copyright (c) 2021 Ultimaker B.V.
 //CuraEngine is released under the terms of the AGPLv3 or higher.
 
 #ifndef LAYER_PLAN_H
 #define LAYER_PLAN_H
 
+#include <optional>
 #include <vector>
 
 #include "FanSpeedLayerTime.h"
 #include "gcodeExport.h"
-#include "GCodePathConfig.h"
 #include "pathOrderOptimizer.h"
 #include "SpaceFillType.h"
-#include "wallOverlap.h"
-#include "pathPlanning/Comb.h"
 #include "pathPlanning/GCodePath.h"
 #include "pathPlanning/NozzleTempInsert.h"
 #include "pathPlanning/TimeMaterialEstimates.h"
 #include "settings/PathConfigStorage.h"
 #include "settings/types/LayerIndex.h"
-#include "utils/logoutput.h"
-#include "utils/optional.h"
 #include "utils/polygon.h"
 
 namespace cura 
 {
 
-class SliceDataStorage;
-
+class Comb;
 class LayerPlan; // forward declaration so that ExtruderPlan can be a friend
 class LayerPlanBuffer; // forward declaration so that ExtruderPlan can be a friend
+class SliceDataStorage;
+class WallOverlapComputation;
 
 /*!
  * An extruder plan contains all planned paths (GCodePath) pertaining to a single extruder train.
@@ -234,12 +231,15 @@ class LayerPlanBuffer; // forward declaration to prevent circular dependency
 class LayerPlan : public NoCopy
 {
     friend class LayerPlanBuffer;
+    friend class AddTravelTest;
 private:
     const SliceDataStorage& storage; //!< The polygon data obtained from FffPolygonProcessor
 
 public:
     const PathConfigStorage configs_storage; //!< The line configs for this layer for each feature type
-    int z;
+    coord_t z;
+    coord_t final_travel_z;
+    bool mode_skip_agressive_merge; //!< Wheter to give every new path the 'skip_agressive_merge_hint' property (see GCodePath); default is false.
 
 private:
     const LayerIndex layer_nr; //!< The layer number of this layer plan
@@ -451,17 +451,34 @@ public:
     }
 
     /*!
-     * Add a travel path to a certain point, retract if needed and when avoiding boundary crossings:
-     * avoiding obstacles and comb along the boundary of parts.
-     * 
-     * \warning For the first travel move in a layer this will result in a bogous travel move with no combing and no retraction
-     * This travel move needs to be fixed afterwards
-     * 
-     * \param p The point to travel to
-     * \param force_comb_retract Whether to force a retraction to occur when travelling to this point. (Only enforced when distance is larger than retraction_min_travel)
+     * Travel to a certain point, with all of the procedures necessary to do so.
+     *
+     * Additional procedures here are:
+     * - If retraction is forced, always retract.
+     * - If the travel distance is shorter than the outer diameter of the nozzle
+     *   - Travel directly without combing, retraction or Z hop.
+     * - If combing is enabled, try a combing move.
+     *   - If combing succeeds, i.e. there is a path to the destination
+     *     - If the combed path is longer than retraction_combing_max_distance
+     *       - Only retract (if enabled). Don't Z hop. Then follow coming path.
+     *     - If the combed path is shorter
+     *       - Travel the combing path without retraction.
+     *   - If combing fails, i.e. the destination is in a different part
+     *     - If Z hop is enabled
+     *       - Retract (if enabled) and make a straight travel move.
+     *     - If Z hop is disabled
+     *       - Retract (if enabled) and make a multi-part travel move.
+     * - If combing is disabled
+     *   - Retract (if enabled) and Z hop (if enabled) and make straight travel.
+     *
+     * The first travel move in a layer will result in a bogus travel move with
+     * no combing and no retraction. This travel move needs to be fixed
+     * afterwards.
+     * \param p The point to travel to.
+     * \param force_retract Whether to force a retraction to occur.
      */
-    GCodePath& addTravel(Point p, bool force_comb_retract = false, bool force_z_hop = false);
-    
+    GCodePath& addTravel(const Point p, const bool force_retract = false);
+
     /*!
      * Add a travel path to a certain point and retract if needed.
      * 
@@ -475,7 +492,7 @@ public:
     /*!
      * Plan a prime blob at the current location.
      */
-    void planPrime();
+    void planPrime(const float& prime_blob_wipe_length = 10.0);
 
     /*!
      * Add an extrusion move to a certain point, optionally with a different flow than the one in the \p config.
@@ -506,23 +523,33 @@ public:
     /*!
      * Add polygons to the gcode with optimized order.
      * 
-     * When \p spiralize is true, each polygon will gradually increase from a z corresponding to this layer to the z corresponding to the next layer.
-     * Doing this for each polygon means there is a chance for the print head to crash into already printed parts,
-     * but doing it for the last polygon only would mean you are printing half of the layer in non-spiralize mode,
-     * while each layer starts with a different part.
-     * Two towers would result in alternating spiralize and non-spiralize layers.
+     * When \p spiralize is true, each polygon will gradually increase from a z
+     * corresponding to this layer to the z corresponding to the next layer.
+     * Doing this for each polygon means there is a chance for the print head to
+     * crash into already printed parts, but doing it for the last polygon only
+     * would mean you are printing half of the layer in non-spiralize mode,
+     * while each layer starts with a different part. Two towers would result in
+     * alternating spiralize and non-spiralize layers.
      * 
-     * \param polygons The polygons
-     * \param config The config with which to print the polygon lines
-     * \param wall_overlap_computation The wall overlap compensation calculator for each given segment (optionally nullptr)
-     * \param z_seam_config Optional configuration for z-seam
-     * \param wall_0_wipe_dist The distance to travel along each polygon after it has been laid down, in order to wipe the start and end of the wall together
-     * \param spiralize Whether to gradually increase the z height from the normal layer height to the height of the next layer over each polygon printed
-     * \param flow_ratio The ratio with which to multiply the extrusion amount
-     * \param always_retract Whether to force a retraction when moving to the start of the polygon (used for outer walls)
-     * \param reverse_order Adds polygons in reverse order
+     * \param polygons The polygons.
+     * \param config The config with which to print the polygon lines.
+     * \param wall_overlap_computation The wall overlap compensation calculator
+     * for each given segment (optionally nullptr).
+     * \param z_seam_config Optional configuration for z-seam.
+     * \param wall_0_wipe_dist The distance to travel along each polygon after
+     * it has been laid down, in order to wipe the start and end of the wall
+     * together.
+     * \param spiralize Whether to gradually increase the z height from the
+     * normal layer height to the height of the next layer over each polygon
+     * printed.
+     * \param flow_ratio The ratio with which to multiply the extrusion amount.
+     * \param always_retract Whether to force a retraction when moving to the
+     * start of the polygon (used for outer walls).
+     * \param reverse_order Adds polygons in reverse order.
+     * \param start_near_location Start optimising the path near this location.
+     * If unset, this causes it to start near the last planned location.
      */
-    void addPolygonsByOptimizer(const Polygons& polygons, const GCodePathConfig& config, WallOverlapComputation* wall_overlap_computation = nullptr, const ZSeamConfig& z_seam_config = ZSeamConfig(), coord_t wall_0_wipe_dist = 0, bool spiralize = false, const Ratio flow_ratio = 1.0_r, bool always_retract = false, bool reverse_order = false);
+    void addPolygonsByOptimizer(const Polygons& polygons, const GCodePathConfig& config, WallOverlapComputation* wall_overlap_computation = nullptr, const ZSeamConfig& z_seam_config = ZSeamConfig(), coord_t wall_0_wipe_dist = 0, bool spiralize = false, const Ratio flow_ratio = 1.0_r, bool always_retract = false, bool reverse_order = false, const std::optional<Point> start_near_location = std::optional<Point>());
 
     /*!
      * Add a single line that is part of a wall to the gcode.
@@ -578,7 +605,42 @@ public:
      * \param near_start_location Optional: Location near where to add the first line. If not provided the last position is used.
      * \param fan_speed optional fan speed override for this path
      */
-    void addLinesByOptimizer(const Polygons& polygons, const GCodePathConfig& config, SpaceFillType space_fill_type, bool enable_travel_optimization = false, int wipe_dist = 0, float flow_ratio = 1.0, std::optional<Point> near_start_location = std::optional<Point>(), double fan_speed = GCodePathConfig::FAN_SPEED_DEFAULT);
+    void addLinesByOptimizer(const Polygons& polygons, const GCodePathConfig& config, const SpaceFillType space_fill_type, const bool enable_travel_optimization = false, const coord_t wipe_dist = 0, const Ratio flow_ratio = 1.0, const std::optional<Point> near_start_location = std::optional<Point>(), const double fan_speed = GCodePathConfig::FAN_SPEED_DEFAULT);
+
+    /*!
+     * Add polygons to the g-code with monotonic order.
+     * \param polygons The lines to add.
+     * \param config The settings to print those lines with.
+     * \param space_fill_type The type of space filling used to generate the
+     * line segments (should be either Lines or PolyLines!)
+     * \param monotonic_direction The directions in which to sort the lines
+     * monotonically.
+     * \param max_adjacent_distance With a monotonic order, adjacent lines must
+     * be printed in a certain direction. Lines that are not adjacent may be
+     * printed in any order. This limit is the longest distance at which two
+     * lines are still considered to be adjacent.
+     * \param exclude_distance Excuse lines that are wholly closer to the walls than this, and of which the neighbours
+     * they would be connected to are also close to the walls (for efficiencies sake, this is really 'shorter than this
+     * distance and having a midpoint within this distance from the walls' from the required monotonicity. An exlcude
+     * distance of 0 (the default value) will truly lay out the lines monotonically however.
+     * \param wipe_dist The distance wiped without extruding after laying down a
+     * line.
+     * \param flow_ratio The ratio with which to multiply the extrusion amount.
+     * \param fan_speed Fan speed override for this path.
+     */
+    void addLinesMonotonic
+    (
+        const Polygons& area,
+        const Polygons& polygons,
+        const GCodePathConfig& config,
+        const SpaceFillType space_fill_type,
+        const AngleRadians monotonic_direction,
+        const coord_t max_adjacent_distance,
+        const coord_t exclude_distance = 0,
+        const coord_t wipe_dist = 0,
+        const Ratio flow_ratio = 1.0_r,
+        const double fan_speed = GCodePathConfig::FAN_SPEED_DEFAULT
+    );
 
     /*!
      * Add a spiralized slice of wall that is interpolated in X/Y between \p last_wall and \p wall.
@@ -590,8 +652,10 @@ public:
      * \param last_wall The wall polygon that was spiralized below the current polygon (or \p wall if this is the first spiralized layer)
      * \param seam_vertex_idx The index of this wall slice's seam vertex
      * \param last_seam_vertex_idx The index of the seam vertex in the last wall (or -1 if this is the first spiralized layer)
+     * \param is_top_layer true when the top layer of the spiral is being printed
+     * \param is_bottom_layer true when the bottom layer of the spiral is being printed
      */
-    void spiralizeWallSlice(const GCodePathConfig& config, ConstPolygonRef wall, ConstPolygonRef last_wall, int seam_vertex_idx, int last_seam_vertex_idx);
+    void spiralizeWallSlice(const GCodePathConfig& config, ConstPolygonRef wall, ConstPolygonRef last_wall, int seam_vertex_idx, int last_seam_vertex_idx, const bool is_top_layer, const bool is_bottom_layer);
 
 
     /*!
@@ -618,7 +682,7 @@ public:
      * 
      * \param extruder_plan_idx The index of the current extruder plan
      * \param path_idx The index of the current retracted path 
-     * \return Whether the path should be an extgruder switch retracted path
+     * \return Whether the path should be an extruder switch retracted path
      */
     bool makeRetractSwitchRetract(unsigned int extruder_plan_idx, unsigned int path_idx);
     

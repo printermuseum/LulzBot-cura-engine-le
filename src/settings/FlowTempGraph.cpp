@@ -2,6 +2,7 @@
 //CuraEngine is released under the terms of the AGPLv3 or higher.
 
 #include "FlowTempGraph.h"
+#include "../utils/logoutput.h"
 
 namespace cura
 {
@@ -34,6 +35,6 @@ double FlowTempGraph::getTemp(const double flow, const Temperature material_prin
 
     logWarning("Warning! Flow too high!\n"); // TODO
     return data.back().temp;
-};
+}
 
 } //namespace cura
