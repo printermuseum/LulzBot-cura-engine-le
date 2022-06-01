@@ -1033,6 +1033,71 @@ void GCodeExport::startExtruder(const size_t new_extruder)
     setExtruderFanNumber(new_extruder);
 }
 
+// void GCodeExport::switchExtruder(size_t new_extruder, const RetractionConfig& retraction_config_old_extruder, coord_t perform_z_hop /*= 0*/)
+// {
+//     if (current_extruder == new_extruder)
+//     {
+//         return;
+//     }
+
+//     const Settings& old_extruder_settings = Application::getInstance().current_slice->scene.extruders[current_extruder].settings;
+//     if(old_extruder_settings.get<bool>("retraction_enable"))
+//     {
+//         constexpr bool force = true;
+//         constexpr bool extruder_switch = true;
+//         writeRetraction(retraction_config_old_extruder, force, extruder_switch);
+//     }
+
+//     if (perform_z_hop > 0)
+//     {
+//         writeZhopStart(perform_z_hop);
+//     }
+
+//     if(z_hop_amount > 0) writeZhopStart(z_hop_amount);
+
+//     resetExtrusionValue(); // zero the E value on the old extruder, so that the current_e_value is registered on the old extruder
+
+//     const std::string end_code = old_extruder_settings.get<std::string>("machine_extruder_end_code");
+
+//     if(!end_code.empty())
+//     {
+//         if (relative_extrusion)
+//         {
+//             writeExtrusionMode(false); // ensure absolute extrusion mode is set before the end gcode
+//         }
+
+//         writeCode(end_code.c_str());
+
+//         if (relative_extrusion)
+//         {
+//             writeExtrusionMode(true); // restore relative extrusion mode
+//         }
+//     }
+
+//     const Settings& mesh_group_settings = Application::getInstance().current_slice->scene.current_mesh_group->settings;
+//     if(mesh_group_settings.get<bool>("prime_tower_enable"))
+//     {
+//         const coord_t x = mesh_group_settings.get<coord_t>("prime_tower_position_x");
+//         const coord_t y = mesh_group_settings.get<coord_t>("prime_tower_position_y");
+//         writeTravel(Point(x, y), Application::getInstance().current_slice->scene.extruders[old_extruder].settings.get<Velocity>("speed_travel"));
+//     }
+//     else
+//     {
+//         Settings old_extruder_settings = Application::getInstance().current_slice->scene.extruders[old_extruder].settings;
+//         Settings new_extruder_settings = Application::getInstance().current_slice->scene.extruders[new_extruder].settings;
+//         Point old_extruder_offset(old_extruder_settings.get<coord_t>("machine_nozzle_offset_x"), old_extruder_settings.get<coord_t>("machine_nozzle_offset_y"));
+//         Point new_extruder_offset(new_extruder_settings.get<coord_t>("machine_nozzle_offset_x"), new_extruder_settings.get<coord_t>("machine_nozzle_offset_y"));
+//         Point extruder_offset(new_extruder_offset - old_extruder_offset);
+//         Point target(first_location_of_new_extruder - extruder_offset);
+//         writeTravel(target, Application::getInstance().current_slice->scene.extruders[old_extruder].settings.get<Velocity>("speed_travel"));
+//     }
+    
+
+//     startExtruder(new_extruder);
+// }
+
+// Previous version of this method was borked with some undefined variables 
+// We're just going to slot in the 5.0 version of that guy for the moment.
 void GCodeExport::switchExtruder(size_t new_extruder, const RetractionConfig& retraction_config_old_extruder, coord_t perform_z_hop /*= 0*/)
 {
     if (current_extruder == new_extruder)
@@ -1053,8 +1118,6 @@ void GCodeExport::switchExtruder(size_t new_extruder, const RetractionConfig& re
         writeZhopStart(perform_z_hop);
     }
 
-    if(z_hop_amount > 0) writeZhopStart(z_hop_amount);
-
     resetExtrusionValue(); // zero the E value on the old extruder, so that the current_e_value is registered on the old extruder
 
     const std::string end_code = old_extruder_settings.get<std::string>("machine_extruder_end_code");
@@ -1073,25 +1136,6 @@ void GCodeExport::switchExtruder(size_t new_extruder, const RetractionConfig& re
             writeExtrusionMode(true); // restore relative extrusion mode
         }
     }
-
-    const Settings& mesh_group_settings = Application::getInstance().current_slice->scene.current_mesh_group->settings;
-    if(mesh_group_settings.get<bool>("prime_tower_enable"))
-    {
-        const coord_t x = mesh_group_settings.get<coord_t>("prime_tower_position_x");
-        const coord_t y = mesh_group_settings.get<coord_t>("prime_tower_position_y");
-        writeTravel(Point(x, y), Application::getInstance().current_slice->scene.extruders[old_extruder].settings.get<Velocity>("speed_travel"));
-    }
-    else
-    {
-        Settings old_extruder_settings = Application::getInstance().current_slice->scene.extruders[old_extruder].settings;
-        Settings new_extruder_settings = Application::getInstance().current_slice->scene.extruders[new_extruder].settings;
-        Point old_extruder_offset(old_extruder_settings.get<coord_t>("machine_nozzle_offset_x"), old_extruder_settings.get<coord_t>("machine_nozzle_offset_y"));
-        Point new_extruder_offset(new_extruder_settings.get<coord_t>("machine_nozzle_offset_x"), new_extruder_settings.get<coord_t>("machine_nozzle_offset_y"));
-        Point extruder_offset(new_extruder_offset - old_extruder_offset);
-        Point target(first_location_of_new_extruder - extruder_offset);
-        writeTravel(target, Application::getInstance().current_slice->scene.extruders[old_extruder].settings.get<Velocity>("speed_travel"));
-    }
-    
 
     startExtruder(new_extruder);
 }
