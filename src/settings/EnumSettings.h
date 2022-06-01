@@ -27,13 +27,8 @@ enum class EFillMethod
     CROSS,
     CROSS_3D,
     GYROID,
-<<<<<<< HEAD
-    TRUNCATED_OCTAHEDRON,
-    NONE
-=======
     LIGHTNING,
     NONE  // NOTE: Should remain last! (May be used in testing to enumarate the enum.)
->>>>>>> usce/4.13
 };
 
 /*!
