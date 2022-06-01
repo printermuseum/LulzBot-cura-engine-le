@@ -1639,12 +1639,8 @@ void LayerPlan::writeGCode(GCodeExport& gcode)
     // flow-rate compensation
     gcode.setFlowRateExtrusionSettings(mesh_group_settings.get<double>("flow_rate_max_extrusion_offset"), mesh_group_settings.get<Ratio>("flow_rate_extrusion_offset_factor")); //Offset is in mm.
 
-<<<<<<< HEAD
-    if (layer_nr == 1 - static_cast<LayerIndex>(Raft::getTotalExtraLayers()))
-=======
     static LayerIndex layer_1 {1 - static_cast<LayerIndex>(Raft::getTotalExtraLayers())};
     if (layer_nr == layer_1 && mesh_group_settings.get<bool>("machine_heated_bed") && mesh_group_settings.get<Temperature>("material_bed_temperature") != mesh_group_settings.get<Temperature>("material_bed_temperature_layer_0"))
->>>>>>> usce/4.13
     {
         if(mesh_group_settings.get<bool>("machine_heated_bed") && mesh_group_settings.get<Temperature>("material_bed_temperature") != 0)
         {
@@ -1678,11 +1674,6 @@ void LayerPlan::writeGCode(GCodeExport& gcode)
         {
             int prev_extruder = extruder_nr;
             extruder_nr = extruder_plan.extruder_nr;
-<<<<<<< HEAD
-            gcode.switchExtruder(extruder_nr, storage.extruder_switch_retraction_config_per_extruder[prev_extruder], extruder_plan.paths[0].points[0], retraction_config.zHop);
-            ignoreZhopEnd = true;
-=======
->>>>>>> usce/4.13
 
             gcode.ResetLastEValueAfterWipe(prev_extruder);
 
@@ -1787,23 +1778,12 @@ void LayerPlan::writeGCode(GCodeExport& gcode)
                 gcode.writeRetraction(retraction_config);
                 if(!ignoreZhopEnd)
                 {
-<<<<<<< HEAD
-                    if (path.perform_z_hop)
-                    {
-                        gcode.writeZhopStart(retraction_config.zHop);
-                    }
-                    else
-                    {
-                        gcode.writeZhopEnd();
-                    }
-=======
                     gcode.writeZhopStart(z_hop_height);
                     z_hop_height = retraction_config.zHop; // back to normal z hop
                 }
                 else
                 {
                     gcode.writeZhopEnd();
->>>>>>> usce/4.13
                 }
             }
             if (!path.config->isTravelPath() && last_extrusion_config != path.config)
