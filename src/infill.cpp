@@ -195,9 +195,9 @@ void Infill::_generate( Polygons& result_polygons,
     case EFillMethod::ZIG_ZAG:
         generateZigZagInfill(result_lines, line_distance, fill_angle);
         break;
-    case EFillMethod::TRUNCATED_OCTAHEDRON:
-        generateTroctInfill(result_polygons, fill_angle);
-        generateTroctInfill(result_polygons, fill_angle + 90);
+//    case EFillMethod::TRUNCATED_OCTAHEDRON:
+//        generateTroctInfill(result_polygons, fill_angle);
+//        generateTroctInfill(result_polygons, fill_angle + 90);
     case EFillMethod::CUBICSUBDIV:
         if (!mesh)
         {
