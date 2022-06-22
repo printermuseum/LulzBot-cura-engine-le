@@ -1529,7 +1529,6 @@ void ExtruderPlan::processFanSpeedAndMinimalLayerTime(bool force_minimal_layer_t
 {
     TimeMaterialEstimates estimates = computeNaiveTimeEstimates(starting_position);
     totalPrintTime = estimates.getTotalTime();
-    if(totalPrintTime < fan_speed_layer_time_settings.cool_min_layer_time) force_minimal_layer_time = true;
     if (force_minimal_layer_time)
     {
         forceMinimalLayerTime(fan_speed_layer_time_settings.cool_min_layer_time, fan_speed_layer_time_settings.cool_min_speed, estimates.getTravelTime(), estimates.getExtrudeTime());
@@ -1599,8 +1598,8 @@ void LayerPlan::processFanSpeedAndMinimalLayerTime(Point starting_position)
     for (unsigned int extr_plan_idx = 0; extr_plan_idx < extruder_plans.size(); extr_plan_idx++)
     {
         ExtruderPlan& extruder_plan = extruder_plans[extr_plan_idx];
-        //bool force_minimal_layer_time = extr_plan_idx == extruder_plans.size() - 1;
-        extruder_plan.processFanSpeedAndMinimalLayerTime(false, starting_position);
+        bool force_minimal_layer_time = extr_plan_idx == extruder_plans.size() - 1;
+        extruder_plan.processFanSpeedAndMinimalLayerTime(force_minimal_layer_time, starting_position);
         if (!extruder_plan.paths.empty() && !extruder_plan.paths.back().points.empty())
         {
             starting_position = extruder_plan.paths.back().points.back();
@@ -1618,40 +1617,16 @@ void LayerPlan::writeGCode(GCodeExport& gcode)
     gcode.setLayerNr(layer_nr);
     
     gcode.writeLayerComment(layer_nr);
-    const Settings& mesh_group_settings = Application::getInstance().current_slice->scene.current_mesh_group->settings;
-
-    // Z-backlash fading
-    if (mesh_group_settings.get<size_t>("backlash_fading_distance")) {
-        int64_t backlash_fading_dist = mesh_group_settings.get<coord_t>("backlash_fading_distance");
-        if (backlash_fading_dist > 0) {
-            std::ostringstream tmp;
-            tmp << "M425 F";
-            if (layer_nr==0)
-                tmp << "1.0";
-            else if (z > backlash_fading_dist)
-                tmp << "0.0";
-            else
-                tmp << 1.0 - (double) z/backlash_fading_dist;
-            gcode.writeLine(tmp.str().c_str()); 
-        }
-    }
 
     // flow-rate compensation
+    const Settings& mesh_group_settings = Application::getInstance().current_slice->scene.current_mesh_group->settings;
     gcode.setFlowRateExtrusionSettings(mesh_group_settings.get<double>("flow_rate_max_extrusion_offset"), mesh_group_settings.get<Ratio>("flow_rate_extrusion_offset_factor")); //Offset is in mm.
 
     static LayerIndex layer_1 {1 - static_cast<LayerIndex>(Raft::getTotalExtraLayers())};
     if (layer_nr == layer_1 && mesh_group_settings.get<bool>("machine_heated_bed") && mesh_group_settings.get<Temperature>("material_bed_temperature") != mesh_group_settings.get<Temperature>("material_bed_temperature_layer_0"))
     {
-        if(mesh_group_settings.get<bool>("machine_heated_bed") && mesh_group_settings.get<Temperature>("material_bed_temperature") != 0)
-        {
-            constexpr bool wait = false;
-            gcode.writeBedTemperatureCommand(mesh_group_settings.get<Temperature>("material_bed_temperature"), wait);
-        }
-        auto extruders = Application::getInstance().current_slice->scene.extruders;
-        for(int extruder_nr = 0; extruder_nr < extruders.size(); extruder_nr++)
-        {
-            gcode.writeLine(("M221 S" + extruders[extruder_nr].settings.get<std::string>("material_flow") + " T" + std::to_string(extruder_nr)).c_str());
-        }
+        constexpr bool wait = false;
+        gcode.writeBedTemperatureCommand(mesh_group_settings.get<Temperature>("material_bed_temperature"),wait);
     }
 
     gcode.setZ(z);
@@ -1666,7 +1641,6 @@ void LayerPlan::writeGCode(GCodeExport& gcode)
     for(size_t extruder_plan_idx = 0; extruder_plan_idx < extruder_plans.size(); extruder_plan_idx++)
     {
         ExtruderPlan& extruder_plan = extruder_plans[extruder_plan_idx];
-        bool ignoreZhopEnd = false;
         const RetractionConfig& retraction_config = storage.retraction_config_per_extruder[extruder_plan.extruder_nr];
         coord_t z_hop_height = retraction_config.zHop;
 
@@ -1776,7 +1750,7 @@ void LayerPlan::writeGCode(GCodeExport& gcode)
             if (path.retract)
             {
                 gcode.writeRetraction(retraction_config);
-                if(!ignoreZhopEnd)
+                if (path.perform_z_hop)
                 {
                     gcode.writeZhopStart(z_hop_height);
                     z_hop_height = retraction_config.zHop; // back to normal z hop
@@ -1861,11 +1835,6 @@ void LayerPlan::writeGCode(GCodeExport& gcode)
                     for(unsigned int point_idx = 0; point_idx < path.points.size(); point_idx++)
                     {
                         communication->sendLineTo(path.config->type, path.points[point_idx], path.getLineWidthForLayerView(), path.config->getLayerThickness(), speed);
-                        if(ignoreZhopEnd)
-                        {
-                            gcode.writeZhopEnd();
-                            ignoreZhopEnd = false;
-                        }
                         gcode.writeExtrusion(path.points[point_idx], speed, path.getExtrusionMM3perMM(), path.config->type, update_extrusion_offset);
                     }
                 }
