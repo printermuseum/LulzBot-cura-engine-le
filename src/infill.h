@@ -96,7 +96,6 @@ public:
                     const SliceMeshStorage* mesh = nullptr);
 
 private:
-	void generateTroctInfill(Polygons& result, double rotation);
     /*!
      * Generate the infill pattern without the infill_multiplier functionality
      */
