@@ -80,7 +80,7 @@ if(CMAKE_BUILD_TYPE_UPPER MATCHES "DEBUG" OR CMAKE_BUILD_TYPE_UPPER MATCHES "REL
 endif()
 
 if (MSVC)
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /permissive- /Zc:twoPhase- /EHsc /W3")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /permissive- /Zc:twoPhase- /EHsc /W3 /NODEFAULTLIB:MSVCRT /NODEFAULTLIB:LIBCMT")
     if (MSVC_STATIC_RUNTIME)
         foreach(flag_var
             CMAKE_CXX_FLAGS
@@ -90,7 +90,7 @@ if (MSVC)
             CMAKE_CXX_FLAGS_RELWITHDEBINFO
             )
             if(${flag_var} MATCHES "/MD")
-                string(REGEX REPLACE "/MD" "/MT" ${flag_var} "${${flag_var}}")
+               string(REGEX REPLACE "/MD" "/MT" ${flag_var} "${${flag_var}}")
             endif()
         endforeach()
     endif()
