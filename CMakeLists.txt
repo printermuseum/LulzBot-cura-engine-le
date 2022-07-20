@@ -80,7 +80,7 @@ if(CMAKE_BUILD_TYPE_UPPER MATCHES "DEBUG" OR CMAKE_BUILD_TYPE_UPPER MATCHES "REL
 endif()
 
 if (MSVC)
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /permissive- /Zc:twoPhase- /EHsc /W3 /NODEFAULTLIB:MSVCRT /NODEFAULTLIB:LIBCMT")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /permissive- /Zc:twoPhase- /EHsc /W3 /NODEFAULTLIB:library")
     if (MSVC_STATIC_RUNTIME)
         foreach(flag_var
             CMAKE_CXX_FLAGS
