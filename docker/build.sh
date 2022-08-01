@@ -16,7 +16,7 @@ cd "${PROJECT_DIR}"
 mkdir build
 cd build
 cmake3 \
-    -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH="${CURA_BUILD_ENV_PATH}" \
     -DBUILD_TESTS=ON \
     ..
