@@ -1307,25 +1307,9 @@ void LayerPlan::writeGCode(GCodeExport& gcode)
     communication->setLayerForSend(layer_nr);
     communication->sendCurrentPosition(gcode.getPositionXY());
     gcode.setLayerNr(layer_nr);
-    
+
     gcode.writeLayerComment(layer_nr);
     const Settings& mesh_group_settings = Application::getInstance().current_slice->scene.current_mesh_group->settings;
-
-    // Z-backlash fading
-    if (mesh_group_settings.get<size_t>("backlash_fading_distance")) {
-        int64_t backlash_fading_dist = mesh_group_settings.get<coord_t>("backlash_fading_distance");
-        if (backlash_fading_dist > 0) {
-            std::ostringstream tmp;
-            tmp << "M425 F";
-            if (layer_nr==0)
-                tmp << "1.0";
-            else if (z > backlash_fading_dist)
-                tmp << "0.0";
-            else
-                tmp << 1.0 - (double) z/backlash_fading_dist;
-            gcode.writeLine(tmp.str().c_str()); 
-        }
-    }
 
     // flow-rate compensation
     gcode.setFlowRateExtrusionSettings(mesh_group_settings.get<double>("flow_rate_max_extrusion_offset"), mesh_group_settings.get<Ratio>("flow_rate_extrusion_offset_factor")); //Offset is in mm.
