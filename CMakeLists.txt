@@ -7,6 +7,9 @@ project(CuraEngine)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
+# Uncomment if building outside of curabuild-lulzbot but have already run cura-le-build-environment
+# list(APPEND CMAKE_PREFIX_PATH "../environment")
+
 option(ENABLE_ARCUS "Enable support for ARCUS" ON)
 
 if (MSVC)
