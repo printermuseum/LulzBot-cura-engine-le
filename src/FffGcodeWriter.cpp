@@ -568,10 +568,10 @@ void FffGcodeWriter::processStartingCode(const SliceDataStorage& storage, const 
         tmp << "T" << start_extruder_nr;
         gcode.writeLine(tmp.str().c_str());
     }
-    // else
-    // {
-    //     processInitialLayerTemperature(storage, start_extruder_nr);
-    // }
+    else
+    {
+        processInitialLayerTemperature(storage, start_extruder_nr);
+    }
 
     const Settings& mesh_group_settings = Application::getInstance().current_slice->scene.current_mesh_group->settings;
 
