@@ -1040,7 +1040,10 @@ void GCodeExport::switchExtruder(size_t new_extruder, const RetractionConfig& re
         return;
     }
 
-    const Settings& old_extruder_settings = Application::getInstance().current_slice->scene.extruders[current_extruder].settings;
+    const size_t old_extruder = current_extruder;
+    const Settings& old_extruder_settings = Application::getInstance().current_slice->scene.extruders[old_extruder].settings;
+    const Settings& new_extruder_settings = Application::getInstance().current_slice->scene.extruders[new_extruder].settings;
+    const Settings& mesh_group_settings = Application::getInstance().current_slice->scene.current_mesh_group->settings;
     if(old_extruder_settings.get<bool>("retraction_enable"))
     {
         constexpr bool force = true;
@@ -1072,24 +1075,20 @@ void GCodeExport::switchExtruder(size_t new_extruder, const RetractionConfig& re
         }
     }
 
-    const Settings& mesh_group_settings = Application::getInstance().current_slice->scene.current_mesh_group->settings;
     if(mesh_group_settings.get<bool>("prime_tower_enable"))
     {
         const coord_t x = mesh_group_settings.get<coord_t>("prime_tower_position_x");
         const coord_t y = mesh_group_settings.get<coord_t>("prime_tower_position_y");
-        writeTravel(Point(x, y), Application::getInstance().current_slice->scene.extruders[current_extruder].settings.get<Velocity>("speed_travel"));
+        writeTravel(Point(x, y), old_extruder_settings.get<Velocity>("speed_travel"));
     }
     else
     {
-        Settings old_extruder_settings = Application::getInstance().current_slice->scene.extruders[current_extruder].settings;
-        Settings new_extruder_settings = Application::getInstance().current_slice->scene.extruders[new_extruder].settings;
         Point old_extruder_offset(old_extruder_settings.get<coord_t>("machine_nozzle_offset_x"), old_extruder_settings.get<coord_t>("machine_nozzle_offset_y"));
         Point new_extruder_offset(new_extruder_settings.get<coord_t>("machine_nozzle_offset_x"), new_extruder_settings.get<coord_t>("machine_nozzle_offset_y"));
         Point extruder_offset(new_extruder_offset - old_extruder_offset);
         Point target(first_location_of_new_extruder - extruder_offset);
-        writeTravel(target, Application::getInstance().current_slice->scene.extruders[current_extruder].settings.get<Velocity>("speed_travel"));
+        writeTravel(target, old_extruder_settings.get<Velocity>("speed_travel"));
     }
-
 
     startExtruder(new_extruder);
 }
