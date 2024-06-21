@@ -1652,14 +1652,15 @@ void LayerPlan::writeGCode(GCodeExport& gcode)
             gcode.ResetLastEValueAfterWipe(prev_extruder);
 
             const ExtruderTrain& prev_extruder_train = Application::getInstance().current_slice->scene.extruders[prev_extruder];
+
             if (prev_extruder_train.settings.get<bool>("retraction_hop_after_extruder_switch"))
             {
                 z_hop_height = storage.extruder_switch_retraction_config_per_extruder[prev_extruder].zHop;
-                gcode.switchExtruder(extruder_nr, storage.extruder_switch_retraction_config_per_extruder[prev_extruder], extruder_plan.paths[0].points[0], z_hop_height);
+                gcode.switchExtruder(extruder_nr, storage.extruder_switch_retraction_config_per_extruder[prev_extruder], z_hop_height);
             }
             else
             {
-                gcode.switchExtruder(extruder_nr, storage.extruder_switch_retraction_config_per_extruder[prev_extruder], extruder_plan.paths[0].points[0]);
+                gcode.switchExtruder(extruder_nr, storage.extruder_switch_retraction_config_per_extruder[prev_extruder]);
             }
 
             const ExtruderTrain& extruder = Application::getInstance().current_slice->scene.extruders[extruder_nr];

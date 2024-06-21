@@ -1033,7 +1033,7 @@ void GCodeExport::startExtruder(const size_t new_extruder)
     setExtruderFanNumber(new_extruder);
 }
 
-void GCodeExport::switchExtruder(size_t new_extruder, const RetractionConfig& retraction_config_old_extruder, Point first_location_of_new_extruder, coord_t perform_z_hop /*= 0*/)
+void GCodeExport::switchExtruder(size_t new_extruder, const RetractionConfig& retraction_config_old_extruder, coord_t perform_z_hop /*= 0*/)
 {
     if (current_extruder == new_extruder)
     {
@@ -1080,14 +1080,6 @@ void GCodeExport::switchExtruder(size_t new_extruder, const RetractionConfig& re
         const coord_t x = mesh_group_settings.get<coord_t>("prime_tower_position_x");
         const coord_t y = mesh_group_settings.get<coord_t>("prime_tower_position_y");
         writeTravel(Point(x, y), old_extruder_settings.get<Velocity>("speed_travel"));
-    }
-    else
-    {
-        Point old_extruder_offset(old_extruder_settings.get<coord_t>("machine_nozzle_offset_x"), old_extruder_settings.get<coord_t>("machine_nozzle_offset_y"));
-        Point new_extruder_offset(new_extruder_settings.get<coord_t>("machine_nozzle_offset_x"), new_extruder_settings.get<coord_t>("machine_nozzle_offset_y"));
-        Point extruder_offset(new_extruder_offset - old_extruder_offset);
-        Point target(first_location_of_new_extruder - extruder_offset);
-        writeTravel(target, old_extruder_settings.get<Velocity>("speed_travel"));
     }
 
     startExtruder(new_extruder);
